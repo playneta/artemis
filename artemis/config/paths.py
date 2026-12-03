@@ -124,6 +124,9 @@ def get_data_engine_db_path() -> Path:
 
 def get_ipc_port_file() -> Path:
     """Returns the location of the IPC port synchronization file."""
+    daemon_port = int(os.environ.get("ARTEMIS_DAEMON_PORT", "8000"))
+    if daemon_port != 8000:
+        return get_app_dir() / f"{IPC_PORT_FILENAME}-{daemon_port}"
     app_dir_file = get_app_dir() / IPC_PORT_FILENAME
     if _use_user_app_dir() or app_dir_file.exists():
         return app_dir_file
@@ -202,6 +205,9 @@ GLOBAL_JETSKI_DIR = GLOBAL_APP_DIR  # Backward-compatibility alias
 
 def get_pause_file() -> Path:
     """Returns the central pause signal file path."""
+    daemon_port = int(os.environ.get("ARTEMIS_DAEMON_PORT", "8000"))
+    if daemon_port != 8000:
+        return get_app_dir() / f"{PAUSE_FILENAME}-{daemon_port}"
     return get_app_dir() / PAUSE_FILENAME if _use_user_app_dir() else ROOT_DIR / PAUSE_FILENAME
 
 

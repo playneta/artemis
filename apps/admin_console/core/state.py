@@ -16,7 +16,7 @@ import asyncio
 from collections.abc import Callable
 from typing import Any
 
-from artemis.config import PAUSE_FILE
+from artemis.config import get_pause_file
 from artemis.runtime.process_probe import pid_is_alive
 
 
@@ -179,15 +179,16 @@ class ServerState:
 
     @property
     def is_paused(self) -> bool:
-        return PAUSE_FILE.exists()
+        return get_pause_file().exists()
 
     @property
     def paused_error(self) -> str | None:
         """Return the persisted pause reason for clients that missed the SSE event."""
-        if not PAUSE_FILE.exists():
+        pause_file = get_pause_file()
+        if not pause_file.exists():
             return None
         try:
-            message = PAUSE_FILE.read_text(encoding="utf-8", errors="replace").strip()
+            message = pause_file.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             return "AI model request failed. The task is paused."
         if message.startswith("LLM Error: "):

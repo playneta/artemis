@@ -21,7 +21,7 @@ from third_party.mobile_use.llm_service import WAITING_MESSAGE, LLMWaitNotice
 def _isolate_gateway_state(monkeypatch, tmp_path):
     llm_service._ENDPOINT_BREAKER._states.clear()
     llm_service._NON_STREAMING_ENDPOINTS.clear()
-    monkeypatch.setattr(llm_service, "PAUSE_FILE", tmp_path / ".artemis_paused")
+    monkeypatch.setattr(llm_service, "get_pause_file", lambda: tmp_path / ".artemis_paused")
     monkeypatch.setattr(
         llm_service,
         "retry_policy_for",
@@ -79,7 +79,7 @@ async def test_auth_error_fails_fast_without_retry_or_pause(tmp_path):
 
     assert base.astream_calls == 1
     assert base.ainvoke_calls == 0
-    assert not llm_service.PAUSE_FILE.exists()
+    assert not llm_service.get_pause_file().exists()
 
 
 @pytest.mark.asyncio
@@ -127,7 +127,7 @@ async def test_exhausted_retries_pause_then_raise_on_deadline():
     with pytest.raises(LLMExhaustedError):
         await wrapper.complete([])
     # The pause file was written for the pause window, then cleaned up.
-    assert not llm_service.PAUSE_FILE.exists()
+    assert not llm_service.get_pause_file().exists()
 
 
 @pytest.mark.asyncio
@@ -148,7 +148,7 @@ async def test_with_fallback_takes_over_without_pausing():
     )
     assert result.content == "fallback answer"
     # Because a fallback existed, exhaustion handed over instead of pausing.
-    assert not llm_service.PAUSE_FILE.exists()
+    assert not llm_service.get_pause_file().exists()
 
 
 @pytest.mark.asyncio

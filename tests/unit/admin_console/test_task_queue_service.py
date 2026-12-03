@@ -43,8 +43,8 @@ def clean_state(tmp_path, monkeypatch):
     )
     state_module = importlib.import_module("apps.admin_console.core.state")
     queue_module = importlib.import_module("apps.admin_console.services.task_queue_service")
-    monkeypatch.setattr(state_module, "PAUSE_FILE", isolated_pause_file)
-    monkeypatch.setattr(queue_module, "PAUSE_FILE", isolated_pause_file)
+    monkeypatch.setattr(state_module, "get_pause_file", lambda: isolated_pause_file)
+    monkeypatch.setattr(queue_module, "get_pause_file", lambda: isolated_pause_file)
     # The stop assertions below describe the legacy immediate kill; the graceful
     # cancel path has its own tests in test_graceful_stop_and_recovery.py.
     monkeypatch.setenv("ARTEMIS_CANCEL_GRACE_SECONDS", "0")
@@ -85,7 +85,7 @@ def test_paused_error_reads_persisted_reason(tmp_path):
     pause_file = tmp_path / ".artemis_paused"
     pause_file.write_text("LLM Error: 503 UNAVAILABLE: model overloaded", encoding="utf-8")
 
-    with patch("apps.admin_console.core.state.PAUSE_FILE", pause_file):
+    with patch("apps.admin_console.core.state.get_pause_file", return_value=pause_file):
         assert state.is_paused is True
         assert state.paused_error == "503 UNAVAILABLE: model overloaded"
 

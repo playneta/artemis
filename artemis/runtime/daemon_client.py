@@ -109,6 +109,7 @@ def spawn_daemon(
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONUTF8"] = "1"
+    env["ARTEMIS_DAEMON_PORT"] = str(port)
 
     cmd = [
         sys.executable,

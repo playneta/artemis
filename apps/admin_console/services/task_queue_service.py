@@ -36,10 +36,10 @@ except ImportError:
     from apps.admin_console.services.media_service import media_service
 
 from artemis.config import (
-    PAUSE_FILE,
     TEST_DATA_DIR,
     TEST_OUTPUTS_DIR,
     WORKSPACE_ROOT,
+    get_pause_file,
 )
 from artemis.runtime import (
     AdbEndpoint,
@@ -1125,9 +1125,10 @@ class TaskQueueService:
     @staticmethod
     def _clear_pause_file() -> None:
         """Remove a leftover pause marker after a stop request."""
-        if PAUSE_FILE.exists():
+        pause_file = get_pause_file()
+        if pause_file.exists():
             try:
-                PAUSE_FILE.unlink()
+                pause_file.unlink()
             except OSError:
                 # Best-effort cleanup of the pause marker; a leftover file
                 # only pauses until the next resume request.
@@ -1630,8 +1631,9 @@ class TaskQueueService:
 
     @classmethod
     def resume_task(cls) -> bool:
-        if PAUSE_FILE.exists():
-            PAUSE_FILE.unlink()
+        pause_file = get_pause_file()
+        if pause_file.exists():
+            pause_file.unlink()
             return True
         return False
 

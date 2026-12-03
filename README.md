@@ -251,6 +251,19 @@ if __name__ == "__main__":
 * **Developer CLI (`uv run artemis run`)**: Direct terminal execution for automated test cases, exploratory stability inspection, or AndroidWorld benchmarks with high-fidelity structured terminal output;
 * **Python SDK**: Integrates as a standard Python library into existing automated testing frameworks (e.g., pytest) or CI/CD pipelines with strongly typed Pydantic structured outputs and assertion support.
 
+### Multiple local daemons
+
+Set `ARTEMIS_DAEMON_PORT` to the matching HTTP port in each daemon's MCP or CLI
+client environment. Background launches pass this port to the daemon and its
+workers automatically. Foreground servers use their selected `--port`.
+
+Daemon `8000` preserves the legacy IPC and pause paths. Other ports use separate
+`.artemis_ipc_port-<port>` and `.artemis_paused-<port>` files in the application
+directory. They can share traces and the results database without sharing pause
+signals or discovering each other's IPC endpoints. A worker can rediscover its
+own daemon's IPC after a restart; an unavailable daemon never redirects its
+events to another port.
+
 <a id="on-device-helper"></a>
 ## What ARTEMIS Installs on Your Phone
 
