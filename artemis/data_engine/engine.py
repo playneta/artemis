@@ -27,7 +27,7 @@ import time
 from typing import Any
 from uuid import UUID, uuid4
 
-from artemis.config import PAUSE_FILE, get_ipc_port_file, read_ipc_port, settings
+from artemis.config import get_ipc_port_file, get_pause_file, read_ipc_port, settings
 from artemis.context import ArtemisContext
 from artemis.data_engine.models import (
     BackgroundTaskRecord,
@@ -594,7 +594,7 @@ class DataEngine:
         self.session_start_time = time.time()
 
         # Clear old pause file if it exists
-        pause_file = PAUSE_FILE
+        pause_file = get_pause_file()
         if pause_file.exists():
             try:
                 pause_file.unlink()
@@ -653,7 +653,7 @@ class DataEngine:
             status = "completed"
 
         # Clear pause file if it exists
-        pause_file = PAUSE_FILE
+        pause_file = get_pause_file()
         if pause_file.exists():
             try:
                 pause_file.unlink()
