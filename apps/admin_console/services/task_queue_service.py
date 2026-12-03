@@ -34,7 +34,7 @@ except ImportError:
     from apps.admin_console.services.media_service import media_service
 
 from artemis.config import (
-    PAUSE_FILE,
+    get_pause_file,
     TEST_DATA_DIR,
     TEST_OUTPUTS_DIR,
     WORKSPACE_ROOT,
@@ -919,9 +919,9 @@ class TaskQueueService:
             state.current_goal = None
             state.current_profile = None
 
-            if PAUSE_FILE.exists():
+            if get_pause_file().exists():
                 try:
-                    PAUSE_FILE.unlink()
+                    get_pause_file().unlink()
                 except Exception:
                     pass
 
@@ -1157,9 +1157,9 @@ class TaskQueueService:
                 )
             ]
 
-        if PAUSE_FILE.exists():
+        if get_pause_file().exists():
             try:
-                PAUSE_FILE.unlink()
+                get_pause_file().unlink()
             except Exception:
                 pass
 
@@ -1170,8 +1170,8 @@ class TaskQueueService:
 
     @classmethod
     def resume_task(cls) -> bool:
-        if PAUSE_FILE.exists():
-            PAUSE_FILE.unlink()
+        if get_pause_file().exists():
+            get_pause_file().unlink()
             return True
         return False
 

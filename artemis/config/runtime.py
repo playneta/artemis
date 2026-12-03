@@ -35,25 +35,29 @@ from artemis.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _ipc_port_files() -> list[Path]:
+    port_file = get_ipc_port_file()
+    if int(os.environ.get("ARTEMIS_DAEMON_PORT", "8000")) != 8000:
+        return [port_file]
+    targets = [get_temp_dir() / "artemis-ipc-port", get_app_dir() / IPC_PORT_FILENAME]
+    targets.append(ROOT_DIR / IPC_PORT_FILENAME)
+    targets.append(port_file)
+    return list(dict.fromkeys(targets))
+
+
 def read_ipc_port() -> int | None:
     """Read the active ARTEMIS IPC port from environment, state files, or local server API."""
     env_port = os.getenv(ENV_ARTEMIS_IPC_PORT)
     if env_port and env_port.strip().isdigit():
         return int(env_port.strip())
 
-    candidate_paths = [
-        get_temp_dir() / "artemis-ipc-port",
-        get_app_dir() / IPC_PORT_FILENAME,
-        ROOT_DIR / IPC_PORT_FILENAME,
-        get_ipc_port_file(),
-    ]
-    for p in candidate_paths:
+    for p in _ipc_port_files():
         if p.exists():
             try:
                 content = p.read_text(encoding="utf-8").strip()
                 if content.isdigit():
                     return int(content)
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     # Dynamic fallback: check local admin console status endpoint
@@ -61,8 +65,10 @@ def read_ipc_port() -> int | None:
         import urllib.request
         import json
 
+        host = os.environ.get("ARTEMIS_DAEMON_HOST", "127.0.0.1")
+        port = int(os.environ.get("ARTEMIS_DAEMON_PORT", "8000"))
         req = urllib.request.Request(
-            "http://127.0.0.1:8000/api/status",
+            f"http://{host}:{port}/api/status",
             headers={"User-Agent": "Artemis-IPC-Discovery"},
         )
         with urllib.request.urlopen(req, timeout=0.2) as resp:
@@ -71,8 +77,8 @@ def read_ipc_port() -> int | None:
                 ipc_port = data.get("ipc_port")
                 if ipc_port and str(ipc_port).isdigit():
                     return int(ipc_port)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"IPC port discovery via admin console status skipped: {exc}", exc_info=True)
 
     return None
 
@@ -81,13 +87,7 @@ def write_ipc_port(port: int) -> Path:
     """Save active IPC port to environment and temporary synchronization file."""
     os.environ[ENV_ARTEMIS_IPC_PORT] = str(port)
     port_file = get_ipc_port_file()
-    all_targets = [
-        port_file,
-        get_temp_dir() / "artemis-ipc-port",
-        get_app_dir() / IPC_PORT_FILENAME,
-        ROOT_DIR / IPC_PORT_FILENAME,
-    ]
-    for target in all_targets:
+    for target in _ipc_port_files():
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(str(port), encoding="utf-8")
@@ -98,17 +98,14 @@ def write_ipc_port(port: int) -> Path:
 
 def clear_ipc_port() -> None:
     """Remove IPC port synchronization state from the process and filesystem."""
-    os.environ.pop(ENV_ARTEMIS_IPC_PORT, None)
-    all_targets = [
-        get_ipc_port_file(),
-        get_temp_dir() / "artemis-ipc-port",
-        get_app_dir() / IPC_PORT_FILENAME,
-        ROOT_DIR / IPC_PORT_FILENAME,
-    ]
-    for target in all_targets:
+    owned_port = os.environ.pop(ENV_ARTEMIS_IPC_PORT, None)
+    if not owned_port:
+        return
+    for target in _ipc_port_files():
         if target.exists():
             try:
-                target.unlink(missing_ok=True)
+                if target.read_text(encoding="utf-8").strip() == owned_port:
+                    target.unlink(missing_ok=True)
             except Exception as e:
                 logger.debug(f"Failed to remove IPC port file {target}: {e}")
 

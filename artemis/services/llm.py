@@ -35,7 +35,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from artemis.config import (
-    PAUSE_FILE,
+    get_pause_file,
     AgentNode,
     AgentNodeWithFallback,
     LLMUtilsNode,
@@ -300,7 +300,7 @@ def _handle_llm_pause_and_resume(last_error: Exception) -> Path:
         err_msg = err_msg[:1000] + "... [Truncated by LLM Wrapper]"
 
     llm_logger.warning(f"LLM Error: {err_msg}. Pausing execution to wait for resume signal...")
-    pause_file = PAUSE_FILE
+    pause_file = get_pause_file()
     try:
         pause_file.write_text(f"LLM Error: {err_msg}")
     except Exception:
@@ -862,7 +862,7 @@ async def invoke_llm_with_timeout_message[T](
                 if llm_task.done():
                     return llm_task.result()
 
-                pause_file = PAUSE_FILE
+                pause_file = get_pause_file()
                 if pause_file.exists():
                     start_time = asyncio.get_event_loop().time()
                     continue
