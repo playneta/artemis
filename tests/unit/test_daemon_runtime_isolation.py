@@ -1,11 +1,17 @@
 """Regression tests for independent daemon IPC discovery and pause state."""
 
 import json
+import os
+import socket
+import subprocess
+import sys
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from artemis.config import paths, runtime
+from artemis.config.daemon import get_daemon_port
 from artemis.data_engine.engine import DataEngine
 
 
@@ -19,7 +25,9 @@ def isolated_runtime(tmp_path, monkeypatch):
     (source_dir / "pyproject.toml").touch()
     monkeypatch.setenv("ARTEMIS_APP_DIR", str(app_dir))
     monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8000")
-    monkeypatch.delenv("ARTEMIS_IPC_PORT", raising=False)
+    # Register restoration before production code writes this variable directly.
+    monkeypatch.setenv("ARTEMIS_IPC_PORT", "fixture-sentinel")
+    monkeypatch.delenv("ARTEMIS_IPC_PORT")
     monkeypatch.delenv("ARTEMIS_DAEMON_HOST", raising=False)
     monkeypatch.setattr(paths, "ROOT_DIR", source_dir)
     monkeypatch.setattr(runtime, "ROOT_DIR", source_dir)
@@ -54,6 +62,51 @@ def test_default_discovery_preserves_legacy_file_priority(isolated_runtime):
     (temp_dir / "artemis-ipc-port").write_text("49151")
 
     assert runtime.read_ipc_port() == 49151
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_daemon_port_empty_values_use_legacy_default(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("ARTEMIS_DAEMON_PORT", raising=False)
+    else:
+        monkeypatch.setenv("ARTEMIS_DAEMON_PORT", value)
+    assert get_daemon_port() == 8000
+
+
+@pytest.mark.parametrize("value", ["invalid", "0", "-1", "65536"])
+def test_daemon_port_invalid_values_fail_at_use_not_import(monkeypatch, value):
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", value)
+    assert paths.PAUSE_FILE.name.startswith(".artemis_paused")
+    with pytest.raises(ValueError, match="1 to 65535"):
+        paths.get_pause_file()
+
+
+def test_invalid_daemon_port_does_not_break_package_import(isolated_runtime):
+    app_dir, temp_dir, _ = isolated_runtime
+    env = os.environ.copy()
+    env.update(
+        {
+            "ARTEMIS_APP_DIR": str(app_dir),
+            "ARTEMIS_DAEMON_PORT": "not-a-port",
+            "HOME": str(app_dir),
+            "TMPDIR": str(temp_dir),
+        }
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", "import artemis; import artemis.config"],
+        env=env,
+        cwd=os.getcwd(),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("value", ["1", "65535"])
+def test_daemon_port_accepts_tcp_boundaries(monkeypatch, value):
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", value)
+    assert get_daemon_port() == int(value)
 
 
 @pytest.mark.parametrize("daemon_port", [8000, 8001])
@@ -112,7 +165,8 @@ def test_engine_never_reconnects_to_other_daemon(isolated_runtime, monkeypatch, 
         assert not engine._connect_ipc_locked(force=True)
 
     attempted_ports = [call.args[0][1] for call in connection.call_args_list]
-    assert attempted_ports == [49158, 49156]
+    # This daemon's scoped publication supersedes the stale inherited value.
+    assert attempted_ports == [49156]
     other_socket.sendall.assert_not_called()
 
 
@@ -136,6 +190,123 @@ def test_remote_discovery_ignores_legacy_files_and_queries_own_http_port(
         assert runtime.read_ipc_port() == 49160
 
     assert urlopen.call_args.args[0].full_url == "http://127.0.0.1:8001/api/status"
+
+
+def test_http_discovery_uses_configured_daemon_host(isolated_runtime, monkeypatch):
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    monkeypatch.setenv("ARTEMIS_DAEMON_HOST", "daemon.internal")
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status = 200
+    response.read.return_value = json.dumps({"ipc_port": 49161}).encode()
+
+    with patch("urllib.request.urlopen", return_value=response) as urlopen:
+        assert runtime.read_ipc_port() == 49161
+
+    assert urlopen.call_args.args[0].full_url == "http://daemon.internal:8001/api/status"
+
+
+def test_scoped_ipc_file_beats_live_stale_inherited_listener(isolated_runtime, monkeypatch):
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    stale_listener = socket.socket()
+    stale_listener.bind(("127.0.0.1", 0))
+    stale_listener.listen()
+    stale_listener.settimeout(0.1)
+    stale_port = stale_listener.getsockname()[1]
+    monkeypatch.setenv("ARTEMIS_IPC_PORT", str(stale_port))
+
+    own_probe = socket.socket()
+    own_probe.bind(("127.0.0.1", 0))
+    own_port = own_probe.getsockname()[1]
+    own_probe.close()
+    runtime.atomic_write_runtime_file(paths.get_ipc_port_file(), str(own_port))
+
+    engine = DataEngine.__new__(DataEngine)
+    engine.ipc_socket = None
+    engine._ipc_socket_lock = threading.Lock()
+    engine._ipc_shutdown = False
+    engine._ipc_retry_after = 0.0
+    engine._ipc_failure_count = 0
+    try:
+        with engine._ipc_socket_lock:
+            assert not engine._connect_ipc_locked(force=True)
+        with pytest.raises(TimeoutError):
+            stale_listener.accept()
+    finally:
+        stale_listener.close()
+
+
+def test_runtime_write_and_owned_clear_are_serialized(tmp_path, monkeypatch):
+    target = tmp_path / "state"
+    writer_entered = threading.Event()
+    allow_writer = threading.Event()
+    clear_started = threading.Event()
+    original_write = runtime._atomic_write_text_unlocked
+
+    def blocked_write(path, content):
+        writer_entered.set()
+        assert allow_writer.wait(timeout=2)
+        original_write(path, content)
+
+    monkeypatch.setattr(runtime, "_atomic_write_text_unlocked", blocked_write)
+    writer = threading.Thread(target=runtime.atomic_write_runtime_file, args=(target, "owner"))
+    writer.start()
+    assert writer_entered.wait(timeout=2)
+
+    def clear():
+        clear_started.set()
+        runtime.clear_runtime_file(target, expected="owner")
+
+    clearer = threading.Thread(target=clear)
+    clearer.start()
+    assert clear_started.wait(timeout=2)
+    assert clearer.is_alive()
+    allow_writer.set()
+    writer.join(timeout=2)
+    clearer.join(timeout=2)
+    assert not writer.is_alive()
+    assert not clearer.is_alive()
+    assert not target.exists()
+
+
+def test_llm_pause_path_is_selected_after_import(isolated_runtime, monkeypatch):
+    from artemis.services import llm
+
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    monkeypatch.setattr(llm, "_get_current_data_engine", lambda: None)
+    pause_file = llm._handle_llm_pause_and_resume(RuntimeError("503 overloaded"))
+
+    assert pause_file == paths.get_pause_file(8001)
+    assert pause_file.read_text(encoding="utf-8") == "LLM Error: 503 overloaded"
+
+
+def test_data_engine_session_pause_cleanup_uses_late_port(isolated_runtime, monkeypatch):
+    import artemis.data_engine.engine as engine_module
+
+    monkeypatch.setattr(engine_module.logger, "info", MagicMock())
+    monkeypatch.setattr(engine_module.logger, "debug", MagicMock())
+    monkeypatch.setattr(engine_module.logger, "error", MagicMock())
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    pause_file = paths.get_pause_file()
+    pause_file.write_text("paused", encoding="utf-8")
+    engine = DataEngine.__new__(DataEngine)
+    engine.storage = MagicMock()
+    engine.storage.get_steps.return_value = []
+    engine.current_session_id = None
+    engine._step_number_cache = {}
+    engine.current_step_number = 0
+    engine._publish = MagicMock()
+
+    session_id = engine.start_session("late scoped session")
+    assert not pause_file.exists()
+    pause_file.write_text("paused again", encoding="utf-8")
+    session = MagicMock(end_time=None, status="running")
+    session.model_dump.return_value = {"session_id": str(session_id)}
+    engine.storage.get_session.return_value = session
+    with patch("artemis.services.token_meter.log_session_summary"):
+        engine.end_session()
+    assert not pause_file.exists()
+    engine_module._CURRENT_DATA_ENGINE = None
 
 
 def test_pause_and_resume_follow_port_selected_after_import(isolated_runtime, monkeypatch):

@@ -27,7 +27,13 @@ import time
 from typing import Any
 from uuid import UUID, uuid4
 
-from artemis.config import get_ipc_port_file, get_pause_file, read_ipc_port, settings
+from artemis.config import (
+    clear_runtime_file,
+    get_ipc_port_file,
+    get_pause_file,
+    read_ipc_port,
+    settings,
+)
 from artemis.context import ArtemisContext
 from artemis.data_engine.models import (
     BackgroundTaskRecord,
@@ -597,7 +603,7 @@ class DataEngine:
         pause_file = get_pause_file()
         if pause_file.exists():
             try:
-                pause_file.unlink()
+                clear_runtime_file(pause_file)
                 logger.info("Removed old pause file on session start.")
             except Exception as e:
                 logger.error(f"Failed to delete old pause file: {e}")
@@ -656,7 +662,7 @@ class DataEngine:
         pause_file = get_pause_file()
         if pause_file.exists():
             try:
-                pause_file.unlink()
+                clear_runtime_file(pause_file)
                 logger.info("Removed pause file on session end.")
             except Exception as e:
                 logger.error(f"Failed to delete pause file on session end: {e}")

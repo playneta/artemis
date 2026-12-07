@@ -26,6 +26,7 @@ import time
 from typing import Any
 import uuid
 
+from artemis.config.daemon import DEFAULT_DAEMON_PORT, get_daemon_port
 from artemis.config.paths import get_temp_dir
 from artemis.runtime.process_probe import pid_is_alive
 
@@ -52,6 +53,7 @@ class DeviceLockOwner:
     session_id: str | None = None
     ingress: str | None = None
     lock_scope: str | None = None
+    daemon_port: int = DEFAULT_DAEMON_PORT
 
     @classmethod
     def from_dict(cls, value: dict) -> DeviceLockOwner:
@@ -65,6 +67,7 @@ class DeviceLockOwner:
             session_id=(str(value["session_id"]) if value.get("session_id") is not None else None),
             ingress=(str(value["ingress"]) if value.get("ingress") is not None else None),
             lock_scope=(str(value["lock_scope"]) if value.get("lock_scope") is not None else None),
+            daemon_port=int(value.get("daemon_port", DEFAULT_DAEMON_PORT)),
         )
 
 
@@ -259,7 +262,22 @@ class DeviceExecutionLock:
             payload["ingress"] = str(ingress)
         if lock_scope:
             payload["lock_scope"] = str(lock_scope)
+        payload["daemon_port"] = get_daemon_port()
         return payload
+
+    @classmethod
+    def owner_belongs_to_daemon(
+        cls, owner: DeviceLockOwner | None, daemon_port: int | None = None
+    ) -> bool:
+        """Return whether an owner was published by the selected daemon scope.
+
+        Legacy owner records predate the field and therefore belong to the
+        legacy daemon on port 8000 only.
+        """
+        if owner is None:
+            return False
+        selected_port = get_daemon_port() if daemon_port is None else get_daemon_port(daemon_port)
+        return owner.daemon_port == selected_port
 
     @classmethod
     def _atomic_write_json(cls, path: Path, payload: dict) -> bool:
@@ -460,6 +478,7 @@ class DeviceExecutionLock:
             "device_id": device_id,
             "description": description,
             "acquired_at": datetime.now(UTC).isoformat(),
+            "daemon_port": get_daemon_port(),
         }
         if session_id:
             payload["session_id"] = str(session_id)
@@ -867,6 +886,7 @@ class DeviceExecutionLock:
                     "pid": owner.pid,
                     "token": owner.token,
                     "ingress": owner.ingress or "unknown",
+                    "daemon_port": owner.daemon_port,
                     "status": "pending",
                     "created_at": created_at,
                     "start_time": created_at,
@@ -959,7 +979,10 @@ class DeviceExecutionLock:
             "acquired_at": owner.acquired_at,
             "session_id": str(session_id),
             "ingress": ingress or owner.ingress or "sdk",
+            "daemon_port": owner.daemon_port,
         }
+        if owner.lock_scope:
+            payload["lock_scope"] = owner.lock_scope
         return cls._atomic_write_json(path, payload)
 
     @classmethod

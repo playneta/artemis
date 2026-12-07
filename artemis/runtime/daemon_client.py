@@ -27,13 +27,26 @@ from typing import Any
 import urllib.error
 import urllib.request
 
+from artemis.config.daemon import get_daemon_port, get_import_safe_daemon_port
 from artemis.config.paths import ROOT_DIR
 from third_party.mobile_use.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 DEFAULT_DAEMON_HOST = os.environ.get("ARTEMIS_DAEMON_HOST", "127.0.0.1")
-DEFAULT_DAEMON_PORT = int(os.environ.get("ARTEMIS_DAEMON_PORT", "8000"))
+DEFAULT_DAEMON_PORT = get_import_safe_daemon_port()
+
+
+def _daemon_endpoint(host: str | None = None, port: int | None = None) -> tuple[str, int]:
+    return (
+        host or os.environ.get("ARTEMIS_DAEMON_HOST", "127.0.0.1"),
+        get_daemon_port() if port is None else get_daemon_port(port),
+    )
+
+
+def _daemon_base_url() -> str:
+    host, port = _daemon_endpoint()
+    return f"http://{host}:{port}"
 
 
 def is_standalone_forced() -> bool:
@@ -42,11 +55,12 @@ def is_standalone_forced() -> bool:
 
 
 def is_daemon_running(
-    host: str = DEFAULT_DAEMON_HOST,
-    port: int = DEFAULT_DAEMON_PORT,
+    host: str | None = None,
+    port: int | None = None,
     timeout: float = 0.3,
 ) -> bool:
     """Fast probe to check if the Artemis Daemon HTTP server is responding."""
+    host, port = _daemon_endpoint(host, port)
     url = f"http://{host}:{port}/api/system/readiness"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Artemis-Daemon-Probe"})
@@ -64,8 +78,8 @@ def is_daemon_running(
 
 
 def is_artemis_daemon(
-    host: str = DEFAULT_DAEMON_HOST,
-    port: int = DEFAULT_DAEMON_PORT,
+    host: str | None = None,
+    port: int | None = None,
     timeout: float = 2.0,
 ) -> bool:
     """Identity probe: is the process on ``host:port`` the Artemis daemon?
@@ -76,6 +90,7 @@ def is_artemis_daemon(
     daemon's lightweight ``/api/system/server-status`` route and requires the
     JSON shape only Artemis serves.
     """
+    host, port = _daemon_endpoint(host, port)
     url = f"http://{host}:{port}/api/system/server-status"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Artemis-Daemon-Probe"})
@@ -88,16 +103,17 @@ def is_artemis_daemon(
     return isinstance(payload, dict) and "current_pid" in payload and "port" in payload
 
 
-def daemon_log_path(port: int = DEFAULT_DAEMON_PORT) -> Path:
+def daemon_log_path(port: int | None = None) -> Path:
     """Return the log file path used by a background-spawned Daemon on the given port."""
     from artemis.config.paths import get_app_dir
 
-    return get_app_dir() / "logs" / f"daemon-{port}.log"
+    selected_port = get_daemon_port() if port is None else get_daemon_port(port)
+    return get_app_dir() / "logs" / f"daemon-{selected_port}.log"
 
 
 def spawn_daemon(
-    host: str = DEFAULT_DAEMON_HOST,
-    port: int = DEFAULT_DAEMON_PORT,
+    host: str | None = None,
+    port: int | None = None,
 ) -> subprocess.Popen | None:
     """Silently spawn the Artemis Daemon server in the background as a detached process.
 
@@ -106,6 +122,7 @@ def spawn_daemon(
     chain never holds a lock on ``Scripts/artemis.exe`` — on Windows, a resident
     shim blocks ``uv sync``/reinstalls with "os error 32" until it exits.
     """
+    host, port = _daemon_endpoint(host, port)
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONUTF8"] = "1"
@@ -167,8 +184,8 @@ def spawn_daemon(
 
 
 def ensure_daemon_running(
-    host: str = DEFAULT_DAEMON_HOST,
-    port: int = DEFAULT_DAEMON_PORT,
+    host: str | None = None,
+    port: int | None = None,
     timeout: float = 2.0,
     wait_ready: bool = False,
 ) -> tuple[bool, str | None]:
@@ -185,6 +202,7 @@ def ensure_daemon_running(
         (True, base_url) if Daemon is accessible.
         (False, None) if standalone mode is forced or Daemon could not be reached.
     """
+    host, port = _daemon_endpoint(host, port)
     if is_standalone_forced():
         return False, None
 
@@ -233,7 +251,7 @@ def submit_task_to_daemon(
 
     Returns the response JSON dict if successfully enqueued, or None on error.
     """
-    url = f"{base_url or f'http://{DEFAULT_DAEMON_HOST}:{DEFAULT_DAEMON_PORT}'}/api/run"
+    url = f"{base_url or _daemon_base_url()}/api/run"
     payload = {
         "goal": goal,
         "profile": profile,
@@ -273,7 +291,7 @@ def stop_task_on_daemon(
     timeout: float = 5.0,
 ) -> bool:
     """Request the running Artemis Daemon to stop a task by session ID."""
-    url = f"{base_url or f'http://{DEFAULT_DAEMON_HOST}:{DEFAULT_DAEMON_PORT}'}/api/stop"
+    url = f"{base_url or _daemon_base_url()}/api/stop"
     payload = {"session_id": session_id}
     try:
         data = json.dumps(payload).encode("utf-8")
@@ -300,7 +318,7 @@ def get_daemon_session(
     timeout: float = 5.0,
 ) -> dict[str, Any] | None:
     """Fetch details of a single session from the Artemis Daemon."""
-    url = f"{base_url or f'http://{DEFAULT_DAEMON_HOST}:{DEFAULT_DAEMON_PORT}'}/api/sessions/{session_id}"
+    url = f"{base_url or _daemon_base_url()}/api/sessions/{session_id}"
     try:
         req = urllib.request.Request(
             url,
@@ -322,7 +340,7 @@ def get_daemon_status(
     timeout: float = 5.0,
 ) -> dict[str, Any] | None:
     """Fetch global scheduler and device status from the Artemis Daemon."""
-    url = f"{base_url or f'http://{DEFAULT_DAEMON_HOST}:{DEFAULT_DAEMON_PORT}'}/api/status"
+    url = f"{base_url or _daemon_base_url()}/api/status"
     try:
         req = urllib.request.Request(
             url,
@@ -354,7 +372,7 @@ def submit_batch_to_daemon(
     ``verification_level`` / ``explorer_mode`` apply to every goal of the batch
     (see :func:`submit_task_to_daemon`).
     """
-    url = f"{base_url or f'http://{DEFAULT_DAEMON_HOST}:{DEFAULT_DAEMON_PORT}'}/api/run"
+    url = f"{base_url or _daemon_base_url()}/api/run"
     payload = {
         "goals": goals,
         "profile": profile,

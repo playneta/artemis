@@ -164,3 +164,27 @@ async def test_shutdown_marks_only_ui_owned_running_sessions():
     state.active_session_id = None
     state.is_shutting_down = False
     state.shutdown_event.clear()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_clears_only_its_scoped_pause_file(tmp_path, monkeypatch):
+    from artemis.config import get_pause_file
+
+    monkeypatch.setenv("ARTEMIS_APP_DIR", str(tmp_path))
+    state.port = 8001
+    state.queue_items = []
+    state.current_process = None
+    state.worker_task = None
+    own_pause = get_pause_file(8001)
+    other_pause = get_pause_file(8002)
+    own_pause.write_text("own", encoding="utf-8")
+    other_pause.write_text("other", encoding="utf-8")
+
+    with patch("apps.admin_console.server.ipc_service.stop_server", new=AsyncMock()):
+        await on_shutdown()
+
+    assert not own_pause.exists()
+    assert other_pause.read_text(encoding="utf-8") == "other"
+    state.port = 8000
+    state.is_shutting_down = False
+    state.shutdown_event.clear()

@@ -271,9 +271,9 @@ def ui_command(
         ),
     ] = "127.0.0.1",
     port: Annotated[
-        int,
+        int | None,
         typer.Option("--port", "-p", help="Port to run the unified UI server on."),
-    ] = 8000,
+    ] = None,
     open_browser: Annotated[
         bool,
         typer.Option(
@@ -298,6 +298,9 @@ def ui_command(
     ] = False,
 ) -> None:
     """Launch the unified Artemis Showcase UI & Admin Console in one click."""
+    from artemis.config import get_daemon_port
+
+    port = get_daemon_port() if port is None else get_daemon_port(port)
     console = Console()
     local_url = f"http://localhost:{port}"
 

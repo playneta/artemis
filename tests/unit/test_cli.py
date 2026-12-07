@@ -557,7 +557,7 @@ def test_cli_status_offline(monkeypatch):
 
     monkeypatch.setattr(server_lifecycle, "is_port_in_use", lambda port, **kwargs: False)
     monkeypatch.setattr(server_lifecycle, "find_server_pids", lambda port: [])
-    monkeypatch.setattr(server_lifecycle, "read_server_info", lambda: None)
+    monkeypatch.setattr(server_lifecycle, "read_server_info", lambda _port=None: None)
 
     result = runner.invoke(app, ["status", "--port", "59998"])
     assert result.exit_code == 0
@@ -573,7 +573,12 @@ def test_cli_status_online(monkeypatch):
     monkeypatch.setattr(
         server_lifecycle,
         "read_server_info",
-        lambda: {"pid": 12345, "port": 8000, "started_at": 1000.0, "cwd": "/tmp"},
+        lambda _port=None: {
+            "pid": 12345,
+            "port": 8000,
+            "started_at": 1000.0,
+            "cwd": "/tmp",
+        },
     )
 
     result = runner.invoke(app, ["status", "--port", "8000"])
@@ -666,13 +671,69 @@ def test_cli_restart_foreground_command(monkeypatch):
     assert ui_called["open_browser"] is False
 
 
+def test_cli_lifecycle_commands_default_to_daemon_port_env(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from apps.admin_console import server as server_module
+    from artemis.interfaces.cli.commands import server_lifecycle as sl_cmd
+    from artemis.interfaces.cli.commands import ui as ui_module
+    from artemis.runtime import server_lifecycle
+
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    observed: list[tuple[str, int]] = []
+    monkeypatch.setattr(sl_cmd, "find_server_pids", lambda port: [])
+
+    def status(port):
+        observed.append(("status", port))
+        return {
+            "running": False,
+            "port": port,
+            "pids": [],
+            "active_pid": None,
+            "uptime_seconds": None,
+            "url": None,
+            "admin_url": None,
+            "metadata": None,
+        }
+
+    monkeypatch.setattr(sl_cmd, "get_server_status", status)
+
+    def stop(port, **_kwargs):
+        observed.append(("stop", port))
+        return True, "stopped", []
+
+    def ui(host, port, open_browser, reload):
+        observed.append(("restart", port))
+
+    monkeypatch.setattr(sl_cmd, "stop_server", stop)
+    monkeypatch.setattr(sl_cmd, "ui_command", ui)
+    monkeypatch.setattr(server_lifecycle, "is_port_in_use", lambda port: False)
+    monkeypatch.setattr(ui_module, "ensure_showcase_built", lambda console: None)
+    monkeypatch.setattr(ui_module, "warn_if_console_script_shim", lambda console: None)
+    run_ui = MagicMock()
+    monkeypatch.setattr(server_module, "run_ui_server", run_ui)
+
+    assert runner.invoke(app, ["status"]).exit_code == 0
+    assert runner.invoke(app, ["stop"]).exit_code == 0
+    assert runner.invoke(app, ["restart", "--foreground", "--no-open"]).exit_code == 0
+    assert runner.invoke(app, ["ui", "--no-open"]).exit_code == 0
+
+    assert observed == [
+        ("status", 8001),
+        ("stop", 8001),
+        ("stop", 8001),
+        ("restart", 8001),
+    ]
+    run_ui.assert_called_once_with(host="127.0.0.1", port=8001, reload=False)
+
+
 def test_cli_server_lifecycle_aliases(monkeypatch):
     """Verify 'artemis server status/stop/restart' subcommands are accessible."""
     from artemis.runtime import server_lifecycle
 
     monkeypatch.setattr(server_lifecycle, "is_port_in_use", lambda port, **kwargs: False)
     monkeypatch.setattr(server_lifecycle, "find_server_pids", lambda port: [])
-    monkeypatch.setattr(server_lifecycle, "read_server_info", lambda: None)
+    monkeypatch.setattr(server_lifecycle, "read_server_info", lambda _port=None: None)
 
     result = runner.invoke(app, ["server", "status", "--port", "59998"])
     assert result.exit_code == 0

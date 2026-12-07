@@ -66,6 +66,9 @@ from artemis.config import (
     TEST_OUTPUTS_DIR,
     TRACES_PATH,
     WORKSPACE_ROOT,
+    clear_runtime_file,
+    get_daemon_port,
+    get_pause_file,
     init_ls_address,
 )
 from artemis.resources import get_bundled_showcase_dist
@@ -208,6 +211,10 @@ async def on_shutdown():
         session_repo.update_session_status(session_id, "cancelled")
 
     await ipc_service.stop_server()
+    try:
+        clear_runtime_file(get_pause_file(getattr(state, "port", 8000)))
+    except OSError as exc:
+        print(f"[ServerShutdown] Could not clear pause marker: {exc}")
     state.ipc_subscribers.clear()
     await asyncio.to_thread(shutdown_awake_service)
     clear_server_info(
@@ -454,6 +461,7 @@ class ArtemisUvicornServer(uvicorn.Server):
 
 def run_ui_server(host: str, port: int, reload: bool = False) -> None:
     """Run the UI server with bounded, signal-aware graceful shutdown."""
+    port = get_daemon_port(port)
     os.environ["ARTEMIS_DAEMON_PORT"] = str(port)
     state.host = host
     state.port = port
@@ -498,7 +506,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT", "8000")),
+        default=(
+            get_daemon_port(os.environ["ANTIGRAVITY_SIDECAR_WEB_PORT"])
+            if "ANTIGRAVITY_SIDECAR_WEB_PORT" in os.environ
+            else get_daemon_port()
+        ),
         help="TCP port for the HTTP server.",
     )
     args = parser.parse_args(argv)

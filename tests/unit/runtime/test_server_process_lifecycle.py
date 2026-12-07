@@ -40,7 +40,7 @@ def test_write_read_clear_server_info(tmp_path, monkeypatch):
     """Verify write, read, and clear round-trip for server metadata file."""
     fake_info_file = tmp_path / "test_server.json"
     monkeypatch.setattr(
-        "artemis.runtime.server_lifecycle.get_server_info_file", lambda: fake_info_file
+        "artemis.runtime.server_lifecycle.get_server_info_file", lambda _port=None: fake_info_file
     )
 
     # Initial read should be None
@@ -69,6 +69,24 @@ def test_write_read_clear_server_info(tmp_path, monkeypatch):
     assert read_server_info() is None
 
 
+def test_server_metadata_is_scoped_by_daemon_port(tmp_path, monkeypatch):
+    monkeypatch.setenv("ARTEMIS_APP_DIR", str(tmp_path))
+    legacy = write_server_info(port=8000, pid=80000, lifecycle_token="legacy")
+    scoped = write_server_info(port=8001, pid=80010, lifecycle_token="scoped")
+
+    assert legacy.name == ".artemis_server.json"
+    assert scoped.name == ".artemis_server-8001.json"
+    assert read_server_info(8000)["pid"] == 80000
+    assert read_server_info(8001)["pid"] == 80010
+
+    clear_server_info(port=8001, lifecycle_token="wrong")
+    assert scoped.exists()
+    clear_server_info(port=8001, lifecycle_token="scoped")
+    assert not scoped.exists()
+    assert legacy.exists()
+    clear_server_info(port=8000, lifecycle_token="legacy")
+
+
 def test_find_server_pids_from_metadata(tmp_path, monkeypatch):
     """Verify find_server_pids discovers PID saved in metadata file."""
     fake_info_file = tmp_path / "test_server.json"
@@ -77,7 +95,7 @@ def test_find_server_pids_from_metadata(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        "artemis.runtime.server_lifecycle.get_server_info_file", lambda: fake_info_file
+        "artemis.runtime.server_lifecycle.get_server_info_file", lambda _port=None: fake_info_file
     )
     monkeypatch.setattr("artemis.runtime.server_lifecycle.is_port_in_use", lambda port, **k: True)
 
@@ -89,7 +107,9 @@ def test_get_server_status_offline(monkeypatch):
     """Verify get_server_status returns correct structure when server is offline."""
     monkeypatch.setattr("artemis.runtime.server_lifecycle.is_port_in_use", lambda port, **k: False)
     monkeypatch.setattr("artemis.runtime.server_lifecycle.find_server_pids", lambda port: [])
-    monkeypatch.setattr("artemis.runtime.server_lifecycle.read_server_info", lambda: None)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.read_server_info", lambda _port=None: None
+    )
 
     status = get_server_status(8000)
     assert status["running"] is False
@@ -104,7 +124,7 @@ def test_get_server_status_online(monkeypatch):
     monkeypatch.setattr("artemis.runtime.server_lifecycle.find_server_pids", lambda port: [12345])
     monkeypatch.setattr(
         "artemis.runtime.server_lifecycle.read_server_info",
-        lambda: {"pid": 12345, "port": 8000, "started_at": 1000.0},
+        lambda _port=None: {"pid": 12345, "port": 8000, "started_at": 1000.0},
     )
 
     status = get_server_status(8000)
@@ -142,7 +162,7 @@ def test_request_graceful_shutdown_uses_metadata_token(monkeypatch):
     response.__enter__.return_value = response
     monkeypatch.setattr(
         "artemis.runtime.server_lifecycle.read_server_info",
-        lambda: {"port": 9123, "lifecycle_token": "local-secret"},
+        lambda _port=None: {"port": 9123, "lifecycle_token": "local-secret"},
     )
     urlopen = MagicMock(return_value=response)
     monkeypatch.setattr("artemis.runtime.server_lifecycle.urllib.request.urlopen", urlopen)

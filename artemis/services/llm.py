@@ -36,6 +36,8 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from artemis.config import (
     LLMWithFallback,
+    atomic_write_runtime_file,
+    clear_runtime_file,
     get_default_llm_config,
     get_pause_file,
     settings,
@@ -304,7 +306,7 @@ def _handle_llm_pause_and_resume(last_error: Exception) -> Path:
     llm_logger.warning(f"LLM Error: {err_msg}. Pausing execution to wait for resume signal...")
     pause_file = get_pause_file()
     try:
-        pause_file.write_text(f"LLM Error: {err_msg}", encoding="utf-8")
+        atomic_write_runtime_file(pause_file, f"LLM Error: {err_msg}")
     except (OSError, UnicodeError):
         pass
 
@@ -492,7 +494,7 @@ async def _run_with_recovery[T](
                 f" ({settings.LLM_PAUSE_TIMEOUT_SECONDS:.0f}s) exceeded; giving up."
             )
             try:
-                pause_file.unlink(missing_ok=True)
+                clear_runtime_file(pause_file)
             except OSError:
                 pass
             raise LLMExhaustedError(

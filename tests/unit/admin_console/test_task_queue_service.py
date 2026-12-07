@@ -24,7 +24,7 @@ import pytest
 from apps.admin_console.core.state import state
 from apps.admin_console.routers.tasks import get_status
 from apps.admin_console.services.task_queue_service import TaskQueueService, task_queue_service
-from artemis.runtime.device_lock import DeviceLockOwner
+from artemis.runtime.device_lock import DeviceExecutionLock, DeviceLockOwner
 from artemis.runtime.adb_endpoint import AdbEndpoint
 
 
@@ -910,6 +910,42 @@ def test_stop_tasks_by_device_id_targets_specific_device():
     ):
         assert task_queue_service.stop_tasks(clear_all=False, device_id="pixel-8") is True
         terminate_verified.assert_called_once_with(33333, 300.0)
+
+
+def test_stop_tasks_never_terminates_foreign_daemon_owner(monkeypatch):
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    foreign_owner = DeviceLockOwner(
+        pid=33333,
+        process_created_at=300.0,
+        token="foreign-token",
+        device_id="pixel-8",
+        description="Task owned by another daemon",
+        acquired_at="2026-08-24T00:00:00+00:00",
+        session_id="foreign-session",
+        ingress="frontend",
+        daemon_port=8002,
+    )
+
+    with (
+        patch.object(
+            DeviceExecutionLock,
+            "get_active_owners",
+            return_value={"pixel_8": foreign_owner},
+        ),
+        patch(
+            "apps.admin_console.services.task_queue_service.DeviceExecutionLock.is_active_owner",
+            return_value=True,
+        ),
+        patch.object(
+            TaskQueueService,
+            "_stop_worker_gracefully",
+            return_value=(True, False),
+        ) as stop_worker,
+    ):
+        assert not task_queue_service.stop_tasks(session_id="foreign-session")
+        assert task_queue_service.stop_tasks(clear_all=True)
+
+    stop_worker.assert_not_called()
 
 
 def test_stop_tasks_queued_item_by_session_id():

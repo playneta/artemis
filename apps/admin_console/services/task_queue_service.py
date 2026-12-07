@@ -39,6 +39,8 @@ from artemis.config import (
     TEST_DATA_DIR,
     TEST_OUTPUTS_DIR,
     WORKSPACE_ROOT,
+    clear_runtime_file,
+    get_daemon_port,
     get_pause_file,
 )
 from artemis.runtime import (
@@ -1126,25 +1128,28 @@ class TaskQueueService:
     def _clear_pause_file() -> None:
         """Remove a leftover pause marker after a stop request."""
         pause_file = get_pause_file()
-        if pause_file.exists():
-            try:
-                pause_file.unlink()
-            except OSError:
-                # Best-effort cleanup of the pause marker; a leftover file
-                # only pauses until the next resume request.
-                pass
+        try:
+            clear_runtime_file(pause_file)
+        except OSError:
+            # Best-effort cleanup of the pause marker; a leftover file only
+            # pauses until the next resume request.
+            pass
 
     @classmethod
     def _terminate_all_device_owners(cls) -> None:
-        """Terminate every device lock owner and persist each cancellation."""
+        """Terminate this daemon's device owners and persist each cancellation."""
         active_owners: dict[str, Any] = {}
         try:
-            active_owners = DeviceExecutionLock.get_active_owners()
+            active_owners = {
+                key: owner
+                for key, owner in DeviceExecutionLock.get_active_owners().items()
+                if DeviceExecutionLock.owner_belongs_to_daemon(owner)
+            }
         except OSError as exc:
             # Unreadable lock dir: fall back to the single-owner probe below.
             print(f"[stop_tasks] Could not enumerate device owners: {exc}")
         fallback = DeviceExecutionLock.get_active_owner()
-        if fallback and not active_owners:
+        if fallback and not active_owners and DeviceExecutionLock.owner_belongs_to_daemon(fallback):
             active_owners["default"] = fallback
 
         for dev_owner in list(active_owners.values()):
@@ -1242,6 +1247,11 @@ class TaskQueueService:
         target_device: str | None,
     ) -> Any:
         """Resolve the device lock owner targeted by this stop request, if any."""
+        active_owners = {
+            key: value
+            for key, value in active_owners.items()
+            if DeviceExecutionLock.owner_belongs_to_daemon(value)
+        }
         owner = None
         if target_sid:
             for dev_owner in active_owners.values():
@@ -1260,7 +1270,7 @@ class TaskQueueService:
             # is never adopted: with no live owner, a session-targeted stop
             # falls through to the queue/session-repository fallbacks below.
             fallback_owner = DeviceExecutionLock.get_active_owner(target_device)
-            if fallback_owner and (
+            if DeviceExecutionLock.owner_belongs_to_daemon(fallback_owner) and (
                 not target_sid
                 or (fallback_owner.session_id and str(fallback_owner.session_id) == target_sid)
             ):
@@ -1446,14 +1456,22 @@ class TaskQueueService:
             # Fallback 1: check global device queue
             global_queued = DeviceExecutionLock.get_queued_tasks()
             for q_item in global_queued:
-                if str(q_item.get("session_id")) == target_sid:
+                if (
+                    q_item.get("daemon_port", 8000) == get_daemon_port()
+                    and str(q_item.get("session_id")) == target_sid
+                ):
                     # get_queued_tasks exposes the reservation as "token".
                     stopped = DeviceExecutionLock.cancel_reservation(q_item.get("token"))
                     break
             # Fallback 2: check session repository for a running session with a live worker PID
             if not stopped:
                 row = session_repo.get_session_by_id(target_sid)
-                if row and row.get("status") == "running":
+                local_pids = {
+                    connection.get("pid")
+                    for connection in state.active_connections.values()
+                    if connection.get("pid")
+                }
+                if row and row.get("status") == "running" and row.get("pid") in local_pids:
                     row_pid = row.get("pid")
                     if row_pid and session_repo.process_is_alive(row_pid):
                         try:
@@ -1555,6 +1573,16 @@ class TaskQueueService:
             # Unreadable lock dir: the local-process fallbacks below still apply.
             print(f"[stop_tasks] Could not enumerate device owners: {exc}")
 
+        for candidate in active_owners.values():
+            session_matches = (
+                target_sid and candidate.session_id and str(candidate.session_id) == target_sid
+            )
+            device_matches = target_device and candidate.device_id == target_device
+            if (
+                session_matches or device_matches
+            ) and not DeviceExecutionLock.owner_belongs_to_daemon(candidate):
+                return False
+
         owner = cls._resolve_stop_owner(active_owners, target_sid, target_device)
 
         owner_record_exists = DeviceExecutionLock.has_owner_record(target_device)
@@ -1584,7 +1612,7 @@ class TaskQueueService:
             return False
         stopped, is_local_owner, reservation_cancelled = outcome
 
-        if not stopped and not target_sid:
+        if not stopped:
             return False
 
         cls._finalize_targeted_stop(
@@ -1631,11 +1659,7 @@ class TaskQueueService:
 
     @classmethod
     def resume_task(cls) -> bool:
-        pause_file = get_pause_file()
-        if pause_file.exists():
-            pause_file.unlink()
-            return True
-        return False
+        return clear_runtime_file(get_pause_file())
 
     @classmethod
     def recover_orphaned_recordings_on_launch(cls) -> int:

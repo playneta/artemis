@@ -41,7 +41,11 @@ def test_linux_platform_paths():
     """Verify Linux platform paths conform to XDG Base Directory specification."""
     with patch.dict(
         "os.environ",
-        {"XDG_CONFIG_HOME": "/tmp/test_xdg_config", "XDG_DATA_HOME": "/tmp/test_xdg_data"},
+        {
+            "ARTEMIS_APP_DIR": "",
+            "XDG_CONFIG_HOME": "/tmp/test_xdg_config",
+            "XDG_DATA_HOME": "/tmp/test_xdg_data",
+        },
         clear=False,
     ):
         linux_p = LinuxPlatform()
@@ -66,6 +70,7 @@ def test_windows_platform_paths():
     with patch.dict(
         "os.environ",
         {
+            "ARTEMIS_APP_DIR": "",
             "APPDATA": "C:\\Users\\Test\\AppData\\Roaming",
             "LOCALAPPDATA": "C:\\Users\\Test\\AppData\\Local",
         },

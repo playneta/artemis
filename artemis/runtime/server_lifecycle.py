@@ -33,6 +33,7 @@ from typing import Any, Callable
 import urllib.error
 import urllib.request
 
+from artemis.config import atomic_write_runtime_file, clear_runtime_file, get_daemon_port
 from artemis.config.paths import ROOT_DIR, get_server_info_file
 from artemis.runtime.device_lock import DeviceExecutionLock
 from artemis.runtime.process_probe import pid_is_alive
@@ -59,7 +60,8 @@ def write_server_info(
     lifecycle_token: str | None = None,
 ) -> Path:
     """Persist current Artemis server runtime metadata to well-known path."""
-    info_file = get_server_info_file()
+    port = get_daemon_port(port)
+    info_file = get_server_info_file(port)
     try:
         info_file.parent.mkdir(parents=True, exist_ok=True)
         data = {
@@ -73,16 +75,17 @@ def write_server_info(
         }
         if lifecycle_token:
             data["lifecycle_token"] = lifecycle_token
-        info_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        atomic_write_runtime_file(info_file, json.dumps(data, indent=2))
         logger.debug(f"Saved Artemis server info (PID: {data['pid']}, port: {port}) to {info_file}")
     except Exception as e:
         logger.warning(f"Could not persist server metadata to {info_file}: {e}")
     return info_file
 
 
-def read_server_info() -> dict[str, Any] | None:
+def read_server_info(port: int | None = None) -> dict[str, Any] | None:
     """Read and validate the persisted server runtime metadata if present."""
-    info_file = get_server_info_file()
+    selected_port = get_daemon_port() if port is None else get_daemon_port(port)
+    info_file = get_server_info_file(selected_port)
     if not info_file.exists():
         return None
     try:
@@ -107,19 +110,23 @@ def clear_server_info(
     Scoped removal keeps ``artemis stop --port <unused>`` and a late shutdown
     finalizer from deleting metadata written by a different server instance.
     """
-    info_file = get_server_info_file()
+    selected_port = get_daemon_port() if port is None else get_daemon_port(port)
+    info_file = get_server_info_file(selected_port)
     try:
         if info_file.exists():
+            expected_content: str | None = None
             if port is not None or lifecycle_token is not None:
-                info = read_server_info()
-                if not info:
+                try:
+                    expected_content = info_file.read_text(encoding="utf-8").strip()
+                    info = json.loads(expected_content)
+                except (OSError, ValueError, TypeError, json.JSONDecodeError):
                     return
                 if port is not None and info.get("port") != port:
                     return
                 if lifecycle_token is not None and info.get("lifecycle_token") != lifecycle_token:
                     return
-            info_file.unlink()
-            logger.debug(f"Cleared server info file at {info_file}")
+            if clear_runtime_file(info_file, expected=expected_content):
+                logger.debug(f"Cleared server info file at {info_file}")
     except Exception as e:
         logger.debug(f"Error clearing server info file {info_file}: {e}")
 
@@ -132,7 +139,8 @@ def request_graceful_shutdown(port: int, timeout: float = 1.5) -> bool:
     using the same port. A missing/stale token simply makes the caller fall back
     to process termination.
     """
-    info = read_server_info()
+    port = get_daemon_port(port)
+    info = read_server_info(port)
     if not info or info.get("port") != port:
         return False
     token = info.get("lifecycle_token")
@@ -188,7 +196,18 @@ def _any_pid_alive(pids: list[int]) -> bool:
     return any(pid_is_alive(pid) for pid in pids)
 
 
-def find_server_pids(port: int = 8000) -> list[int]:
+def _cmdline_selects_port(cmdline: list[str], port: int) -> bool:
+    """Return whether an Artemis CLI/server command explicitly selects ``port``."""
+    expected = str(port)
+    for index, token in enumerate(cmdline):
+        if token in ("--port", "-p") and index + 1 < len(cmdline):
+            return cmdline[index + 1] == expected
+        if token.startswith("--port="):
+            return token.partition("=")[2] == expected
+    return False
+
+
+def find_server_pids(port: int | None = None) -> list[int]:
     """Find all process IDs associated with the Artemis server listening on `port`.
 
     Uses a multi-tiered discovery strategy:
@@ -196,10 +215,11 @@ def find_server_pids(port: int = 8000) -> list[int]:
     2. Check port listeners via lsof (macOS/Linux), fuser (Linux), or netstat (Windows).
     3. Fallback to psutil net_connections and process table scan.
     """
+    port = get_daemon_port() if port is None else get_daemon_port(port)
     discovered: set[int] = set()
 
     # 1. Check metadata file
-    info = read_server_info()
+    info = read_server_info(port)
     if info and info.get("port") == port:
         saved_pid = info.get("pid")
         if saved_pid and isinstance(saved_pid, int):
@@ -281,10 +301,12 @@ def find_server_pids(port: int = 8000) -> list[int]:
 
             for proc in psutil.process_iter(["pid", "cmdline"]):
                 try:
-                    cmdline = " ".join(proc.info.get("cmdline") or [])
-                    if "apps.admin_console.server" in cmdline or (
+                    cmdline_parts = proc.info.get("cmdline") or []
+                    cmdline = " ".join(cmdline_parts)
+                    is_server = "apps.admin_console.server" in cmdline or (
                         "artemis" in cmdline and "ui" in cmdline
-                    ):
+                    )
+                    if is_server and _cmdline_selects_port(cmdline_parts, port):
                         if proc.info.get("pid"):
                             discovered.add(proc.info["pid"])
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -296,11 +318,12 @@ def find_server_pids(port: int = 8000) -> list[int]:
     return sorted(discovered)
 
 
-def get_server_status(port: int = 8000) -> dict[str, Any]:
+def get_server_status(port: int | None = None) -> dict[str, Any]:
     """Retrieve detailed status of the Artemis server on given port."""
+    port = get_daemon_port() if port is None else get_daemon_port(port)
     in_use = is_port_in_use(port)
     pids = find_server_pids(port)
-    info = read_server_info()
+    info = read_server_info(port)
 
     uptime_seconds: float | None = None
     if info and "started_at" in info and isinstance(info["started_at"], (int, float)):
@@ -321,7 +344,7 @@ def get_server_status(port: int = 8000) -> dict[str, Any]:
 
 
 def stop_server(
-    port: int = 8000,
+    port: int | None = None,
     timeout: float = 12.0,
     force: bool = False,
 ) -> tuple[bool, str, list[int]]:
@@ -335,6 +358,7 @@ def stop_server(
     Returns:
         tuple (success, message, affected_pids)
     """
+    port = get_daemon_port() if port is None else get_daemon_port(port)
     pids = find_server_pids(port)
 
     if not pids and not is_port_in_use(port):

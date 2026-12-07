@@ -256,13 +256,20 @@ if __name__ == "__main__":
 Set `ARTEMIS_DAEMON_PORT` to the matching HTTP port in each daemon's MCP or CLI
 client environment. Background launches pass this port to the daemon and its
 workers automatically. Foreground servers use their selected `--port`.
+`artemis ui`, `restart`, `stop`, and `status` also use `ARTEMIS_DAEMON_PORT`
+when `--port` is omitted.
 
-Daemon `8000` preserves the legacy IPC and pause paths. Other ports use separate
-`.artemis_ipc_port-<port>` and `.artemis_paused-<port>` files in the application
-directory. They can share traces and the results database without sharing pause
-signals or discovering each other's IPC endpoints. A worker can rediscover its
-own daemon's IPC after a restart; an unavailable daemon never redirects its
-events to another port.
+Daemon `8000` preserves the legacy IPC, pause, and `.artemis_server.json`
+metadata paths. Other ports use separate `.artemis_ipc_port-<port>`,
+`.artemis_paused-<port>`, and `.artemis_server-<port>.json` files in the
+application directory. Lifecycle commands and task stops operate only on the
+selected daemon and its workers.
+
+A worker prefers its daemon's scoped IPC publication over an inherited
+`ARTEMIS_IPC_PORT`, so a daemon restart cannot redirect it to a stale inherited
+listener while that publication exists. If the scoped publication is absent,
+the inherited value remains a compatibility fallback and is not independently
+authenticated; clear it when manually moving a worker between daemons.
 
 <a id="on-device-helper"></a>
 ## What ARTEMIS Installs on Your Phone
