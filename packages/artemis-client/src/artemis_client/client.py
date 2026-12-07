@@ -40,6 +40,22 @@ ExplorerMode = Literal["flash", "pro", "ultra"]
 EXPLORER_MODES: tuple[str, ...] = ("flash", "pro", "ultra")
 
 
+def _daemon_port_from_env() -> int:
+    """Resolve the standalone client's daemon port without importing Artemis."""
+    raw = os.environ.get("ARTEMIS_DAEMON_PORT")
+    if raw is None or not raw.strip():
+        return 8000
+    try:
+        port = int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(
+            f"ARTEMIS_DAEMON_PORT must be an integer from 1 to 65535; got {raw!r}"
+        ) from exc
+    if not 1 <= port <= 65535:
+        raise ValueError(f"ARTEMIS_DAEMON_PORT must be an integer from 1 to 65535; got {raw!r}")
+    return port
+
+
 def _normalize_choice(value: str | None, name: str, choices: tuple[str, ...]) -> str | None:
     """Strip + lower-case an enumerated option, rejecting unknown values early."""
     if value is None:
@@ -90,7 +106,7 @@ class ArtemisClient:
         resolved_base_url = base_url or os.environ.get("ARTEMIS_BASE_URL")
         if not resolved_base_url:
             daemon_host = os.environ.get("ARTEMIS_DAEMON_HOST", "127.0.0.1")
-            daemon_port = os.environ.get("ARTEMIS_DAEMON_PORT", "8000")
+            daemon_port = _daemon_port_from_env()
             resolved_base_url = f"http://{daemon_host}:{daemon_port}"
 
         self.base_url = resolved_base_url.rstrip("/")

@@ -54,6 +54,23 @@ async def test_server_status_answers_in_process_without_port_scans(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_server_status_uses_inherited_port_in_reload_child(monkeypatch):
+    from apps.admin_console.core.state import state
+    from artemis.runtime import server_lifecycle
+
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    state.port = 8000
+    monkeypatch.setattr(server_lifecycle, "read_server_info", lambda: None)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as ac:
+        res = await ac.get("/api/system/server-status")
+
+    assert res.status_code == 200
+    assert res.json()["port"] == 8001
+    assert state.port == 8001
+
+
+@pytest.mark.asyncio
 async def test_server_status_uses_metadata_start_time(monkeypatch):
     from apps.admin_console.core.state import state
     from artemis.runtime import server_lifecycle

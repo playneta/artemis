@@ -948,6 +948,96 @@ def test_stop_tasks_never_terminates_foreign_daemon_owner(monkeypatch):
     stop_worker.assert_not_called()
 
 
+@pytest.mark.parametrize("foreign_first", [True, False])
+def test_untargeted_stop_selects_own_owner_regardless_of_lock_order(monkeypatch, foreign_first):
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+
+    def owner(pid, session_id, daemon_port):
+        return DeviceLockOwner(
+            pid=pid,
+            process_created_at=1.0,
+            token=f"token-{pid}",
+            device_id=f"device-{pid}",
+            description="task",
+            acquired_at="2026-01-01T00:00:00+00:00",
+            session_id=session_id,
+            ingress="frontend",
+            daemon_port=daemon_port,
+        )
+
+    foreign = owner(1000, "foreign-session", 8000)
+    own = owner(2000, "own-session", 8001)
+    ordered = (
+        {"foreign": foreign, "own": own} if foreign_first else {"own": own, "foreign": foreign}
+    )
+
+    with (
+        patch.object(DeviceExecutionLock, "get_active_owners", return_value=ordered),
+        patch.object(DeviceExecutionLock, "is_active_owner", return_value=True),
+        patch.object(DeviceExecutionLock, "cleanup_stale_locks", return_value=0),
+        patch.object(
+            TaskQueueService, "_stop_worker_gracefully", return_value=(True, False)
+        ) as stop_worker,
+        patch.object(TaskQueueService, "ensure_worker_running"),
+        patch("apps.admin_console.services.task_queue_service.session_repo"),
+        patch("apps.admin_console.services.task_queue_service.trace_store"),
+    ):
+        assert task_queue_service.stop_tasks()
+
+    assert [call.args[0] for call in stop_worker.call_args_list] == [2000]
+
+
+def test_targeted_stop_cancels_stale_own_running_session(monkeypatch):
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    repo = MagicMock()
+    repo.get_session_by_id.return_value = {
+        "session_id": "stale-session",
+        "status": "running",
+        "pid": 999999,
+    }
+    repo.process_is_alive.return_value = False
+
+    with (
+        patch.object(DeviceExecutionLock, "get_active_owners", return_value={}),
+        patch.object(DeviceExecutionLock, "get_queued_tasks", return_value=[]),
+        patch.object(DeviceExecutionLock, "cleanup_stale_locks", return_value=0),
+        patch.object(TaskQueueService, "ensure_worker_running"),
+        patch("apps.admin_console.services.task_queue_service.session_repo", repo),
+        patch("apps.admin_console.services.task_queue_service.trace_store"),
+    ):
+        assert task_queue_service.stop_tasks(session_id="stale-session")
+
+    assert any(
+        call.args[:2] == ("stale-session", "cancelled")
+        for call in repo.update_session_status.call_args_list
+    )
+
+
+@pytest.mark.parametrize(
+    ("daemon_port", "queued_port", "expected"),
+    [(8001, 8001, True), (8001, 8000, False), (8000, None, True)],
+)
+def test_global_queue_fallback_is_scoped_to_daemon(monkeypatch, daemon_port, queued_port, expected):
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", str(daemon_port))
+    queued = {"session_id": "queued-session", "token": "ticket"}
+    if queued_port is not None:
+        queued["daemon_port"] = queued_port
+    cancel = MagicMock(return_value=True)
+    repo = MagicMock()
+    repo.get_session_by_id.return_value = None
+
+    with (
+        patch.object(DeviceExecutionLock, "get_active_owners", return_value={}),
+        patch.object(DeviceExecutionLock, "get_queued_tasks", return_value=[queued]),
+        patch.object(DeviceExecutionLock, "cancel_reservation", cancel),
+        patch.object(TaskQueueService, "ensure_worker_running"),
+        patch("apps.admin_console.services.task_queue_service.session_repo", repo),
+    ):
+        assert task_queue_service.stop_tasks(session_id="queued-session") is expected
+
+    assert cancel.called is expected
+
+
 def test_stop_tasks_queued_item_by_session_id():
     """Stopping a queued task by session_id cancels its reservation and removes it from queue."""
     state.queue_items = [

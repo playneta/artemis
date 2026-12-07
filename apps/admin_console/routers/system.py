@@ -504,6 +504,7 @@ async def get_server_runtime_status():
     import os
     import time
 
+    from artemis.config import get_daemon_port
     from artemis.runtime.process_probe import pid_is_alive
     from artemis.runtime.server_lifecycle import read_server_info
 
@@ -512,7 +513,8 @@ async def get_server_runtime_status():
     except ImportError:
         from admin_console.core.state import state
 
-    port = getattr(state, "port", 8000)
+    port = get_daemon_port()
+    state.port = port
     current_pid = os.getpid()
     pids = {current_pid}
     started_at = None
@@ -563,7 +565,10 @@ async def restart_server_endpoint(request: Request):
     except ImportError:
         from admin_console.core.state import state
 
-    port = getattr(state, "port", 8000)
+    from artemis.config import get_daemon_port
+
+    port = get_daemon_port()
+    state.port = port
     current_pid = os.getpid()
 
     def _restart_worker():
@@ -598,6 +603,8 @@ async def restart_server_endpoint(request: Request):
 async def shutdown_server_endpoint(request: Request):
     """Request a graceful shutdown of the Artemis server."""
     import asyncio
+    import signal
+    import sys
 
     try:
         from apps.admin_console.core.state import state
@@ -606,7 +613,8 @@ async def shutdown_server_endpoint(request: Request):
 
     _require_local_lifecycle_request(request)
     server = getattr(request.app.state, "uvicorn_server", None)
-    if server is None:
+    reload_parent_pid = os.environ.get("ARTEMIS_UVICORN_RELOAD_PARENT_PID")
+    if server is None and not reload_parent_pid:
         raise HTTPException(status_code=503, detail="Server lifecycle controller is unavailable.")
 
     async def _shutdown_after_response() -> None:
@@ -615,7 +623,21 @@ async def shutdown_server_endpoint(request: Request):
         await asyncio.sleep(0.05)
         state.is_shutting_down = True
         state.shutdown_event.set()
-        server.should_exit = True
+        if server is not None:
+            server.should_exit = True
+            return
+        try:
+            parent_pid = int(reload_parent_pid or "")
+            shutdown_signal = (
+                getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM)
+                if sys.platform == "win32"
+                else signal.SIGINT
+            )
+            os.kill(parent_pid, shutdown_signal)
+        except (OSError, TypeError, ValueError):
+            # The parent can exit between authentication and response flush;
+            # its child then terminates as part of the reloader teardown.
+            pass
 
     asyncio.create_task(_shutdown_after_response())
 

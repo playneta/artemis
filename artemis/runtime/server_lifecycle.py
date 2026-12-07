@@ -197,14 +197,33 @@ def _any_pid_alive(pids: list[int]) -> bool:
 
 
 def _cmdline_selects_port(cmdline: list[str], port: int) -> bool:
-    """Return whether an Artemis CLI/server command explicitly selects ``port``."""
-    expected = str(port)
+    """Return whether a command's explicit/default port selects ``port``."""
+    return _cmdline_selects_port_with_env(cmdline, port, {})
+
+
+def _cmdline_selects_port_with_env(cmdline: list[str], port: int, environ: dict[str, str]) -> bool:
+    """Resolve all CLI port spellings, then process env, then legacy 8000."""
+    explicit: str | None = None
     for index, token in enumerate(cmdline):
         if token in ("--port", "-p") and index + 1 < len(cmdline):
-            return cmdline[index + 1] == expected
+            explicit = cmdline[index + 1]
+            break
         if token.startswith("--port="):
-            return token.partition("=")[2] == expected
-    return False
+            explicit = token.partition("=")[2]
+            break
+        if token.startswith("-p") and token != "-p":
+            explicit = token[2:]
+            break
+
+    try:
+        selected = (
+            get_daemon_port(explicit)
+            if explicit is not None
+            else get_daemon_port(environ.get("ARTEMIS_DAEMON_PORT"))
+        )
+    except ValueError:
+        return False
+    return selected == get_daemon_port(port)
 
 
 def find_server_pids(port: int | None = None) -> list[int]:
@@ -303,10 +322,18 @@ def find_server_pids(port: int | None = None) -> list[int]:
                 try:
                     cmdline_parts = proc.info.get("cmdline") or []
                     cmdline = " ".join(cmdline_parts)
-                    is_server = "apps.admin_console.server" in cmdline or (
-                        "artemis" in cmdline and "ui" in cmdline
+                    is_server = (
+                        "apps.admin_console.server" in cmdline
+                        or "artemis-admin" in cmdline
+                        or ("artemis" in cmdline and "ui" in cmdline)
                     )
-                    if is_server and _cmdline_selects_port(cmdline_parts, port):
+                    try:
+                        process_env = proc.environ() or {}
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError, AttributeError):
+                        process_env = {}
+                    if is_server and _cmdline_selects_port_with_env(
+                        cmdline_parts, port, process_env
+                    ):
                         if proc.info.get("pid"):
                             discovered.add(proc.info["pid"])
                 except (psutil.NoSuchProcess, psutil.AccessDenied):

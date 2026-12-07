@@ -15,6 +15,7 @@
 """Runtime state coordination, temporary file lifecycles, and IPC synchronization."""
 
 from contextlib import contextmanager
+import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -36,6 +37,7 @@ from artemis.config.paths import (
     get_temp_dir,
     is_source_checkout,
 )
+from artemis.runtime.file_utils import replace_with_retry
 from third_party.mobile_use.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -58,7 +60,9 @@ def runtime_file_lock(path: Path) -> Iterator[None]:
     process-local lock is also required because platform file locks are scoped
     differently across threads and processes.
     """
-    lock_path = path.with_name(f".{path.name}.lock")
+    scope = str(path.resolve(strict=False)).encode("utf-8")
+    scope_hash = hashlib.sha256(scope).hexdigest()[:16]
+    lock_path = get_app_dir() / "locks" / f"{path.name.lstrip('.')}-{scope_hash}.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     local_lock = _process_lock(lock_path)
     with local_lock, open(lock_path, "a+b") as lock_handle:
@@ -94,7 +98,7 @@ def _atomic_write_text_unlocked(path: Path, content: str) -> None:
             temp_file.write(content)
             temp_file.flush()
             os.fsync(temp_file.fileno())
-        os.replace(temp_path, path)
+        replace_with_retry(temp_path, path)
     finally:
         temp_path.unlink(missing_ok=True)
 

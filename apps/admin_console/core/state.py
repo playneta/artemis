@@ -17,6 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from artemis.config import get_pause_file
+from artemis.config.daemon import get_import_safe_daemon_port
 from artemis.runtime.process_probe import pid_is_alive
 
 
@@ -28,7 +29,10 @@ class ServerState:
         self.ipc_server: asyncio.Server | None = None
         self.ipc_serve_task: asyncio.Task | None = None
         self.ipc_port: int | None = None
-        self.port: int = 8000
+        # A uvicorn reload child imports this module without calling
+        # run_ui_server. Honor its inherited daemon scope without making a bad
+        # environment value fatal at import time.
+        self.port: int = get_import_safe_daemon_port()
         self.host: str = "127.0.0.1"
         self.is_shutting_down: bool = False
 

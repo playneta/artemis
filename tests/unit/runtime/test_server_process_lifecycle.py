@@ -157,6 +157,53 @@ def test_server_main_parses_non_default_bind_address(monkeypatch):
     run_server.assert_called_once_with(host="127.0.0.1", port=9123)
 
 
+def test_server_main_explicit_port_ignores_invalid_daemon_env(monkeypatch):
+    run_server = MagicMock()
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "junk")
+    monkeypatch.setattr(server_module, "run_ui_server", run_server)
+
+    server_module.main(["--port", "8765"])
+
+    run_server.assert_called_once_with(host="127.0.0.1", port=8765)
+
+
+@pytest.mark.parametrize(
+    ("cmdline", "environment", "selected"),
+    [
+        (["python", "-m", "apps.admin_console.server"], {}, 8000),
+        (["artemis", "ui"], {"ARTEMIS_DAEMON_PORT": "8001"}, 8001),
+        (["artemis", "ui", "-p8001"], {}, 8001),
+        (["artemis", "ui", "--port", "08001"], {}, 8001),
+        (["artemis", "ui", "--port=8001"], {}, 8001),
+    ],
+)
+def test_process_table_port_resolution(cmdline, environment, selected):
+    from artemis.runtime.server_lifecycle import _cmdline_selects_port_with_env
+
+    assert _cmdline_selects_port_with_env(cmdline, selected, environment)
+    assert not _cmdline_selects_port_with_env(cmdline, 9000, environment)
+
+
+def test_process_table_fallback_uses_process_environment(monkeypatch):
+    import psutil
+
+    class Process:
+        info = {"pid": 4242, "cmdline": ["artemis", "ui"]}
+
+        @staticmethod
+        def environ():
+            return {"ARTEMIS_DAEMON_PORT": "8001"}
+
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.shutil.which", lambda _name: None)
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.is_port_in_use", lambda _port: True)
+    monkeypatch.setattr(psutil, "net_connections", MagicMock(side_effect=psutil.AccessDenied()))
+    monkeypatch.setattr(psutil, "process_iter", lambda _attrs: [Process()])
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.read_server_info", lambda _port: None)
+
+    assert find_server_pids(8001) == [4242]
+    assert find_server_pids(8000) == []
+
+
 def test_request_graceful_shutdown_uses_metadata_token(monkeypatch):
     response = MagicMock(status=202)
     response.__enter__.return_value = response
@@ -246,8 +293,12 @@ async def test_api_server_status():
 
 
 @pytest.mark.asyncio
-async def test_api_restart_endpoint():
+async def test_api_restart_endpoint(monkeypatch):
     """Verify POST /api/system/restart accepts request and schedules restart."""
+    from apps.admin_console.core.state import state
+
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    state.port = 8000
     with patch("threading.Thread") as mock_thread:
         mock_instance = MagicMock()
         mock_thread.return_value = mock_instance
@@ -259,6 +310,7 @@ async def test_api_restart_endpoint():
             assert response.status_code == 200
             data = response.json()
             assert data["status"] == "restarting"
+            assert data["port"] == 8001
             assert (
                 "reconnection" in data["message"].lower() or "restarting" in data["message"].lower()
             )
@@ -286,3 +338,23 @@ async def test_api_shutdown_endpoint():
 
     assert fake_server.should_exit is True
     app.state.uvicorn_server = None
+
+
+@pytest.mark.asyncio
+async def test_api_shutdown_signals_reload_parent_after_response(monkeypatch):
+    import signal
+
+    app.state.uvicorn_server = None
+    monkeypatch.setenv("ARTEMIS_UVICORN_RELOAD_PARENT_PID", "4321")
+    kill = MagicMock()
+    monkeypatch.setattr("apps.admin_console.routers.system.os.kill", kill)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as client:
+        response = await client.post(
+            "/api/system/shutdown",
+            headers={"X-Artemis-Lifecycle-Token": LIFECYCLE_TOKEN},
+        )
+        assert response.status_code == 202
+        await asyncio.sleep(0.1)
+
+    kill.assert_called_once_with(4321, signal.SIGINT)

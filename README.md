@@ -263,7 +263,9 @@ Daemon `8000` preserves the legacy IPC, pause, and `.artemis_server.json`
 metadata paths. Other ports use separate `.artemis_ipc_port-<port>`,
 `.artemis_paused-<port>`, and `.artemis_server-<port>.json` files in the
 application directory. Lifecycle commands and task stops operate only on the
-selected daemon and its workers.
+selected daemon and its workers. Stop isolation is guaranteed when all local
+daemons run a version containing this change; an older port-8000 daemon can
+still stop workers created by newer daemons.
 
 A worker prefers its daemon's scoped IPC publication over an inherited
 `ARTEMIS_IPC_PORT`, so a daemon restart cannot redirect it to a stale inherited

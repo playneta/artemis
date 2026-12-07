@@ -125,8 +125,10 @@ async def on_startup():
     """Startup lifecycle hooks."""
     state.is_shutting_down = False
     state.shutdown_event.clear()
+    daemon_port = get_daemon_port()
+    state.port = daemon_port
     write_server_info(
-        port=getattr(state, "port", 8000),
+        port=daemon_port,
         host=getattr(state, "host", "127.0.0.1"),
         lifecycle_token=LIFECYCLE_TOKEN,
     )
@@ -211,14 +213,15 @@ async def on_shutdown():
         session_repo.update_session_status(session_id, "cancelled")
 
     await ipc_service.stop_server()
+    daemon_port = get_daemon_port()
     try:
-        clear_runtime_file(get_pause_file(getattr(state, "port", 8000)))
+        clear_runtime_file(get_pause_file(daemon_port))
     except OSError as exc:
         print(f"[ServerShutdown] Could not clear pause marker: {exc}")
     state.ipc_subscribers.clear()
     await asyncio.to_thread(shutdown_awake_service)
     clear_server_info(
-        port=getattr(state, "port", 8000),
+        port=daemon_port,
         lifecycle_token=LIFECYCLE_TOKEN,
     )
 
@@ -469,6 +472,11 @@ def run_ui_server(host: str, port: int, reload: bool = False) -> None:
 
     try:
         if reload:
+            # The reload child imports this module in a fresh interpreter, so
+            # it has no reference to Uvicorn's reloader-parent Server object.
+            # Publish the parent PID for the authenticated shutdown endpoint;
+            # signaling the parent lets Uvicorn drain the child lifecycle too.
+            os.environ["ARTEMIS_UVICORN_RELOAD_PARENT_PID"] = str(os.getpid())
             uvicorn.run(
                 "apps.admin_console.server:app",
                 host=host,
@@ -489,6 +497,8 @@ def run_ui_server(host: str, port: int, reload: bool = False) -> None:
         server.run()
     finally:
         app.state.uvicorn_server = None
+        if os.environ.get("ARTEMIS_UVICORN_RELOAD_PARENT_PID") == str(os.getpid()):
+            os.environ.pop("ARTEMIS_UVICORN_RELOAD_PARENT_PID", None)
         clear_server_info(port=port, lifecycle_token=LIFECYCLE_TOKEN)
 
 
@@ -506,15 +516,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--port",
         type=int,
-        default=(
-            get_daemon_port(os.environ["ANTIGRAVITY_SIDECAR_WEB_PORT"])
-            if "ANTIGRAVITY_SIDECAR_WEB_PORT" in os.environ
-            else get_daemon_port()
-        ),
+        default=None,
         help="TCP port for the HTTP server.",
     )
     args = parser.parse_args(argv)
-    run_ui_server(host=args.host, port=args.port)
+    if args.port is not None:
+        port = get_daemon_port(args.port)
+    elif "ANTIGRAVITY_SIDECAR_WEB_PORT" in os.environ:
+        port = get_daemon_port(os.environ["ANTIGRAVITY_SIDECAR_WEB_PORT"])
+    else:
+        port = get_daemon_port()
+    run_ui_server(host=args.host, port=port)
 
 
 if __name__ == "__main__":

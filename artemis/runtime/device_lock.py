@@ -28,6 +28,7 @@ import uuid
 
 from artemis.config.daemon import DEFAULT_DAEMON_PORT, get_daemon_port
 from artemis.config.paths import get_temp_dir
+from artemis.runtime.file_utils import replace_with_retry
 from artemis.runtime.process_probe import pid_is_alive
 
 
@@ -185,14 +186,11 @@ class DeviceExecutionLock:
     @staticmethod
     def _safe_replace(src: Path, dst: Path, max_retries: int = 3, delay: float = 0.02) -> bool:
         """Safely replace a file with retries on Windows PermissionError / sharing violations."""
-        for i in range(max_retries):
-            try:
-                os.replace(src, dst)
-                return True
-            except OSError:
-                if i < max_retries - 1:
-                    time.sleep(delay)
-        return False
+        try:
+            replace_with_retry(src, dst, max_retries=max_retries, delay=delay)
+            return True
+        except OSError:
+            return False
 
     @staticmethod
     def _owner_is_alive(owner: DeviceLockOwner) -> bool:

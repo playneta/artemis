@@ -103,6 +103,33 @@ def test_invalid_daemon_port_does_not_break_package_import(isolated_runtime):
     assert result.returncode == 0, result.stderr
 
 
+def test_fresh_server_state_uses_inherited_daemon_port(isolated_runtime):
+    app_dir, temp_dir, _ = isolated_runtime
+    env = os.environ.copy()
+    env.update(
+        {
+            "ARTEMIS_APP_DIR": str(app_dir),
+            "ARTEMIS_DAEMON_PORT": "8001",
+            "HOME": str(app_dir),
+            "TMPDIR": str(temp_dir),
+        }
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from apps.admin_console.core.state import state; print(state.port)",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "8001"
+
+
 @pytest.mark.parametrize("value", ["1", "65535"])
 def test_daemon_port_accepts_tcp_boundaries(monkeypatch, value):
     monkeypatch.setenv("ARTEMIS_DAEMON_PORT", value)
@@ -267,6 +294,40 @@ def test_runtime_write_and_owned_clear_are_serialized(tmp_path, monkeypatch):
     assert not writer.is_alive()
     assert not clearer.is_alive()
     assert not target.exists()
+
+
+def test_runtime_locks_live_in_app_service_directory(isolated_runtime):
+    app_dir, _, source_dir = isolated_runtime
+    target = source_dir / ".artemis_server.json"
+
+    runtime.atomic_write_runtime_file(target, "metadata")
+
+    lock_files = list((app_dir / "locks").glob("*.lock"))
+    assert len(lock_files) == 1
+    assert not lock_files[0].name.startswith(".")
+    assert not list(source_dir.glob("*.lock"))
+
+
+def test_runtime_atomic_replace_retries_transient_sharing_violation(tmp_path, monkeypatch):
+    from artemis.runtime import file_utils
+
+    target = tmp_path / "state"
+    real_replace = file_utils.os.replace
+    attempts = 0
+
+    def flaky_replace(source, destination):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError("reader still holds destination")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(file_utils.os, "replace", flaky_replace)
+
+    runtime.atomic_write_runtime_file(target, "published")
+
+    assert attempts == 2
+    assert target.read_text(encoding="utf-8") == "published"
 
 
 def test_llm_pause_path_is_selected_after_import(isolated_runtime, monkeypatch):

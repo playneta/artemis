@@ -247,7 +247,34 @@ class IntegrationHostProbe(BaseProbe):
         interpreter_matches_venv = venv_exists and _same_file(server_python, venv_python)
         mcp_client = detect_mcp_client()
         daemon_host = os.environ.get("ARTEMIS_DAEMON_HOST", "127.0.0.1")
-        daemon_port = get_daemon_port()
+        try:
+            daemon_port = get_daemon_port()
+        except ValueError as exc:
+            return ProbeResult(
+                id=self.probe_id,
+                category=self.category,
+                title="MCP / IDE Integration Host",
+                status=ProbeStatus.FAIL,
+                is_blocker=True,
+                summary="Invalid Daemon Port",
+                description=str(exc),
+                metadata={
+                    "daemon": {
+                        "host": daemon_host,
+                        "port": os.environ.get("ARTEMIS_DAEMON_PORT"),
+                    }
+                },
+                actions=[
+                    ProbeAction(
+                        action_type="hint",
+                        label="Fix Daemon Port",
+                        payload=(
+                            "Set ARTEMIS_DAEMON_PORT to an integer from 1 to 65535, "
+                            "or unset it to use port 8000, then restart Artemis."
+                        ),
+                    )
+                ],
+            )
 
         env_file = Path(get_env_file())
         traces_dir, traces_error = resolve_traces_dir()

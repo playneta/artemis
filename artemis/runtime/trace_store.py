@@ -35,6 +35,7 @@ import time
 from typing import Any
 import uuid
 
+from artemis.runtime.file_utils import replace_with_retry
 from artemis.runtime.process_probe import pid_is_alive
 
 logger = logging.getLogger(__name__)
@@ -73,16 +74,12 @@ def _own_create_time() -> float:
 
 def _replace_with_retry(src: str, dst: str) -> None:
     """``os.replace`` with retries for transient Windows sharing violations."""
-    last_error: OSError | None = None
-    for attempt in range(_REPLACE_RETRIES):
-        try:
-            os.replace(src, dst)
-            return
-        except OSError as exc:
-            last_error = exc
-            if attempt < _REPLACE_RETRIES - 1:
-                time.sleep(_REPLACE_RETRY_DELAY_SECONDS)
-    raise last_error  # type: ignore[misc]
+    replace_with_retry(
+        src,
+        dst,
+        max_retries=_REPLACE_RETRIES,
+        delay=_REPLACE_RETRY_DELAY_SECONDS,
+    )
 
 
 def _atomic_write_json(path: str, data: dict[str, Any]) -> None:
