@@ -66,6 +66,9 @@ from artemis.config import (
     TEST_OUTPUTS_DIR,
     TRACES_PATH,
     WORKSPACE_ROOT,
+    clear_runtime_file,
+    get_daemon_port,
+    get_pause_file,
     init_ls_address,
 )
 from artemis.resources import get_bundled_showcase_dist
@@ -122,8 +125,10 @@ async def on_startup():
     """Startup lifecycle hooks."""
     state.is_shutting_down = False
     state.shutdown_event.clear()
+    daemon_port = get_daemon_port()
+    state.port = daemon_port
     write_server_info(
-        port=getattr(state, "port", 8000),
+        port=daemon_port,
         host=getattr(state, "host", "127.0.0.1"),
         lifecycle_token=LIFECYCLE_TOKEN,
     )
@@ -208,10 +213,15 @@ async def on_shutdown():
         session_repo.update_session_status(session_id, "cancelled")
 
     await ipc_service.stop_server()
+    daemon_port = get_daemon_port()
+    try:
+        clear_runtime_file(get_pause_file(daemon_port))
+    except OSError as exc:
+        print(f"[ServerShutdown] Could not clear pause marker: {exc}")
     state.ipc_subscribers.clear()
     await asyncio.to_thread(shutdown_awake_service)
     clear_server_info(
-        port=getattr(state, "port", 8000),
+        port=daemon_port,
         lifecycle_token=LIFECYCLE_TOKEN,
     )
 
@@ -454,12 +464,19 @@ class ArtemisUvicornServer(uvicorn.Server):
 
 def run_ui_server(host: str, port: int, reload: bool = False) -> None:
     """Run the UI server with bounded, signal-aware graceful shutdown."""
+    port = get_daemon_port(port)
+    os.environ["ARTEMIS_DAEMON_PORT"] = str(port)
     state.host = host
     state.port = port
     write_server_info(port=port, host=host, lifecycle_token=LIFECYCLE_TOKEN)
 
     try:
         if reload:
+            # The reload child imports this module in a fresh interpreter, so
+            # it has no reference to Uvicorn's reloader-parent Server object.
+            # Publish the parent PID for the authenticated shutdown endpoint;
+            # signaling the parent lets Uvicorn drain the child lifecycle too.
+            os.environ["ARTEMIS_UVICORN_RELOAD_PARENT_PID"] = str(os.getpid())
             uvicorn.run(
                 "apps.admin_console.server:app",
                 host=host,
@@ -480,6 +497,8 @@ def run_ui_server(host: str, port: int, reload: bool = False) -> None:
         server.run()
     finally:
         app.state.uvicorn_server = None
+        if os.environ.get("ARTEMIS_UVICORN_RELOAD_PARENT_PID") == str(os.getpid()):
+            os.environ.pop("ARTEMIS_UVICORN_RELOAD_PARENT_PID", None)
         clear_server_info(port=port, lifecycle_token=LIFECYCLE_TOKEN)
 
 
@@ -497,11 +516,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT", "8000")),
+        default=None,
         help="TCP port for the HTTP server.",
     )
     args = parser.parse_args(argv)
-    run_ui_server(host=args.host, port=args.port)
+    if args.port is not None:
+        port = get_daemon_port(args.port)
+    elif os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT", "").strip():
+        port = get_daemon_port(os.environ["ANTIGRAVITY_SIDECAR_WEB_PORT"])
+    else:
+        port = get_daemon_port()
+    run_ui_server(host=args.host, port=port)
 
 
 if __name__ == "__main__":

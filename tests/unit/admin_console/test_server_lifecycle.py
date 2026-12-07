@@ -22,7 +22,7 @@ import uvicorn
 
 from apps.admin_console.core.state import state
 from apps.admin_console.routers.tasks import stream_events
-from apps.admin_console.server import ArtemisUvicornServer, app, on_shutdown
+from apps.admin_console.server import ArtemisUvicornServer, app, on_shutdown, on_startup
 
 WINDOWS_FORCE_SIGNAL = getattr(signal, "SIGBREAK", signal.SIGTERM)
 
@@ -162,5 +162,72 @@ async def test_shutdown_marks_only_ui_owned_running_sessions():
     update_status.assert_called_once_with("ui-running", "cancelled")
     assert state.queue_items == []
     state.active_session_id = None
+    state.is_shutting_down = False
+    state.shutdown_event.clear()
+
+
+@pytest.mark.asyncio
+async def test_startup_uses_inherited_port_in_reload_child(monkeypatch):
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    state.port = 8000
+    write_info = MagicMock()
+
+    async def immediate_to_thread(function, *args):
+        return function(*args)
+
+    with (
+        patch("apps.admin_console.server.write_server_info", write_info),
+        patch("apps.admin_console.server.start_awake_service"),
+        patch("apps.admin_console.server.asyncio.to_thread", side_effect=immediate_to_thread),
+        patch(
+            "apps.admin_console.server.DeviceExecutionLock.cleanup_stale_locks",
+            return_value=0,
+        ),
+        patch(
+            "apps.admin_console.server.device_pool.warm_up_async", new=AsyncMock(return_value=True)
+        ),
+        patch(
+            "apps.admin_console.server.session_repo.cleanup_orphans_on_startup",
+            return_value=0,
+        ),
+        patch("apps.admin_console.server.ipc_service.start_server", new=AsyncMock()),
+        patch(
+            "apps.admin_console.server.task_queue_service.queue_worker",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("apps.admin_console.server.task_queue_service.archive_older_replays_on_launch"),
+        patch("apps.admin_console.server.task_queue_service.verify_chunks_exist_on_launch"),
+        patch("apps.admin_console.server.task_queue_service.recover_orphaned_recordings_on_launch"),
+    ):
+        await on_startup()
+        await asyncio.sleep(0)
+
+    assert state.port == 8001
+    assert write_info.call_args.kwargs["port"] == 8001
+    state.worker_task = None
+
+
+@pytest.mark.asyncio
+async def test_shutdown_clears_only_its_scoped_pause_file(tmp_path, monkeypatch):
+    from artemis.config import get_pause_file
+
+    monkeypatch.setenv("ARTEMIS_APP_DIR", str(tmp_path))
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    # Simulate a reload child whose module state retained the legacy default.
+    state.port = 8000
+    state.queue_items = []
+    state.current_process = None
+    state.worker_task = None
+    own_pause = get_pause_file(8001)
+    other_pause = get_pause_file(8002)
+    own_pause.write_text("own", encoding="utf-8")
+    other_pause.write_text("other", encoding="utf-8")
+
+    with patch("apps.admin_console.server.ipc_service.stop_server", new=AsyncMock()):
+        await on_shutdown()
+
+    assert not own_pause.exists()
+    assert other_pause.read_text(encoding="utf-8") == "other"
+    state.port = 8000
     state.is_shutting_down = False
     state.shutdown_event.clear()

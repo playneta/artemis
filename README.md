@@ -251,6 +251,28 @@ if __name__ == "__main__":
 * **Developer CLI (`uv run artemis run`)**: Direct terminal execution for automated test cases, exploratory stability inspection, or AndroidWorld benchmarks with high-fidelity structured terminal output;
 * **Python SDK**: Integrates as a standard Python library into existing automated testing frameworks (e.g., pytest) or CI/CD pipelines with strongly typed Pydantic structured outputs and assertion support.
 
+### Multiple local daemons
+
+Set `ARTEMIS_DAEMON_PORT` to the matching HTTP port in each daemon's MCP or CLI
+client environment. Background launches pass this port to the daemon and its
+workers automatically. Foreground servers use their selected `--port`.
+`artemis ui`, `restart`, `stop`, and `status` also use `ARTEMIS_DAEMON_PORT`
+when `--port` is omitted.
+
+Daemon `8000` preserves the legacy IPC, pause, and `.artemis_server.json`
+metadata paths. Other ports use separate `.artemis_ipc_port-<port>`,
+`.artemis_paused-<port>`, and `.artemis_server-<port>.json` files in the
+application directory. Lifecycle commands and task stops operate only on the
+selected daemon and its workers. Stop isolation is guaranteed when all local
+daemons run a version containing this change; an older port-8000 daemon can
+still stop workers created by newer daemons.
+
+A worker prefers its daemon's scoped IPC publication over an inherited
+`ARTEMIS_IPC_PORT`, so a daemon restart cannot redirect it to a stale inherited
+listener while that publication exists. If the scoped publication is absent,
+the inherited value remains a compatibility fallback and is not independently
+authenticated; clear it when manually moving a worker between daemons.
+
 <a id="on-device-helper"></a>
 ## What ARTEMIS Installs on Your Phone
 

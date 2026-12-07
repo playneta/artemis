@@ -35,6 +35,7 @@ from typing import Any
 import uuid
 
 from artemis.config.paths import get_temp_dir
+from artemis.runtime.file_utils import replace_with_retry
 
 CANCEL_DIR_NAME = "cancel-requests"
 MARKER_TTL_SECONDS = 3600.0
@@ -60,7 +61,7 @@ def _pid_marker(pid: int) -> Path:
 def _write_marker(path: Path, payload: dict[str, Any]) -> None:
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(json.dumps(payload), encoding="utf-8")
-    os.replace(tmp, path)
+    replace_with_retry(tmp, path)
 
 
 def _read_marker(path: Path) -> dict[str, Any] | None:

@@ -504,6 +504,7 @@ async def get_server_runtime_status():
     import os
     import time
 
+    from artemis.config import get_daemon_port
     from artemis.runtime.process_probe import pid_is_alive
     from artemis.runtime.server_lifecycle import read_server_info
 
@@ -512,7 +513,8 @@ async def get_server_runtime_status():
     except ImportError:
         from admin_console.core.state import state
 
-    port = getattr(state, "port", 8000)
+    port = get_daemon_port()
+    state.port = port
     current_pid = os.getpid()
     pids = {current_pid}
     started_at = None
@@ -563,7 +565,10 @@ async def restart_server_endpoint(request: Request):
     except ImportError:
         from admin_console.core.state import state
 
-    port = getattr(state, "port", 8000)
+    from artemis.config import get_daemon_port
+
+    port = get_daemon_port()
+    state.port = port
     current_pid = os.getpid()
 
     def _restart_worker():
@@ -598,6 +603,8 @@ async def restart_server_endpoint(request: Request):
 async def shutdown_server_endpoint(request: Request):
     """Request a graceful shutdown of the Artemis server."""
     import asyncio
+    import signal
+    import sys
 
     try:
         from apps.admin_console.core.state import state
@@ -606,16 +613,54 @@ async def shutdown_server_endpoint(request: Request):
 
     _require_local_lifecycle_request(request)
     server = getattr(request.app.state, "uvicorn_server", None)
-    if server is None:
+    reload_parent_pid = os.environ.get("ARTEMIS_UVICORN_RELOAD_PARENT_PID")
+    if server is None and not reload_parent_pid:
         raise HTTPException(status_code=503, detail="Server lifecycle controller is unavailable.")
 
     async def _shutdown_after_response() -> None:
         # Let Starlette flush the accepted response before Uvicorn leaves its
         # main loop and invokes the FastAPI shutdown lifecycle.
         await asyncio.sleep(0.05)
-        state.is_shutting_down = True
-        state.shutdown_event.set()
-        server.should_exit = True
+        shutdown_requested = False
+        if server is not None:
+            server.should_exit = True
+            shutdown_requested = True
+        else:
+            try:
+                parent_pid = int(reload_parent_pid or "")
+            except (TypeError, ValueError):
+                parent_pid = None
+
+            if parent_pid is not None and os.getppid() == parent_pid:
+                try:
+                    shutdown_signal = (
+                        getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM)
+                        if sys.platform == "win32"
+                        else signal.SIGINT
+                    )
+                    os.kill(parent_pid, shutdown_signal)
+                    shutdown_requested = True
+                except OSError:
+                    # The reloader exited after the parent check. Shut down
+                    # this orphaned child through its own Uvicorn signal path.
+                    pass
+
+            if not shutdown_requested:
+                try:
+                    if sys.platform == "win32":
+                        # CTRL_BREAK requires a shared console/process group;
+                        # raising SIGINT locally reaches Uvicorn's installed
+                        # handler without pretending a parent signal worked.
+                        signal.raise_signal(signal.SIGINT)
+                    else:
+                        os.kill(os.getpid(), signal.SIGINT)
+                    shutdown_requested = True
+                except (OSError, ValueError):
+                    pass
+
+        if shutdown_requested:
+            state.is_shutting_down = True
+            state.shutdown_event.set()
 
     asyncio.create_task(_shutdown_after_response())
 

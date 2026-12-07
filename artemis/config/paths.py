@@ -33,6 +33,7 @@ from artemis.config.constants import (
     TEST_DATA_DIRNAME,
     TEST_OUTPUTS_DIRNAME,
 )
+from artemis.config.daemon import get_daemon_port, get_import_safe_daemon_port
 from artemis.platform import platform
 from artemis.resources import get_bundled_config_path
 
@@ -122,8 +123,11 @@ def get_data_engine_db_path() -> Path:
     return get_default_traces_path() / DATA_ENGINE_DB_FILENAME
 
 
-def get_ipc_port_file() -> Path:
+def get_ipc_port_file(daemon_port: int | str | None = None) -> Path:
     """Returns the location of the IPC port synchronization file."""
+    daemon_port = get_daemon_port() if daemon_port is None else get_daemon_port(daemon_port)
+    if daemon_port != 8000:
+        return get_app_dir() / f"{IPC_PORT_FILENAME}-{daemon_port}"
     app_dir_file = get_app_dir() / IPC_PORT_FILENAME
     if _use_user_app_dir() or app_dir_file.exists():
         return app_dir_file
@@ -138,8 +142,11 @@ def get_ls_address_file() -> Path:
     return ROOT_DIR / LS_ADDRESS_FILENAME
 
 
-def get_server_info_file() -> Path:
+def get_server_info_file(daemon_port: int | str | None = None) -> Path:
     """Returns the location of the Artemis server metadata file."""
+    daemon_port = get_daemon_port() if daemon_port is None else get_daemon_port(daemon_port)
+    if daemon_port != 8000:
+        return get_app_dir() / SERVER_INFO_FILENAME.replace(".json", f"-{daemon_port}.json")
     app_dir_file = get_app_dir() / SERVER_INFO_FILENAME
     if _use_user_app_dir() or app_dir_file.exists():
         return app_dir_file
@@ -200,8 +207,11 @@ GLOBAL_APP_DIR = get_app_dir()
 GLOBAL_JETSKI_DIR = GLOBAL_APP_DIR  # Backward-compatibility alias
 
 
-def get_pause_file() -> Path:
+def get_pause_file(daemon_port: int | str | None = None) -> Path:
     """Returns the central pause signal file path."""
+    daemon_port = get_daemon_port() if daemon_port is None else get_daemon_port(daemon_port)
+    if daemon_port != 8000:
+        return get_app_dir() / f"{PAUSE_FILENAME}-{daemon_port}"
     return get_app_dir() / PAUSE_FILENAME if _use_user_app_dir() else ROOT_DIR / PAUSE_FILENAME
 
 
@@ -237,7 +247,7 @@ def get_images_dir() -> Path:
 WORKSPACE_ROOT = ROOT_DIR
 TRACES_PATH = get_default_traces_path()
 DB_PATH = get_data_engine_db_path()
-PAUSE_FILE = get_pause_file()
+PAUSE_FILE = get_pause_file(get_import_safe_daemon_port())
 REPLAY_BASE_DIR = get_replay_dir()
 TEST_DATA_DIR = get_test_data_dir()
 TEST_OUTPUTS_DIR = get_test_outputs_dir()

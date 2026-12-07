@@ -11,7 +11,9 @@ from __future__ import annotations
 import unittest
 from collections import defaultdict
 from collections.abc import Mapping
+import os
 from typing import Any
+from unittest.mock import patch
 
 from artemis_client import (
     ArtemisClient,
@@ -55,6 +57,40 @@ class ArtemisClientTests(unittest.IsolatedAsyncioTestCase):
             poll_interval=0.001,
             transport=self.transport,
         )
+
+    def test_default_url_normalizes_daemon_port_environment(self) -> None:
+        for value in ("", "   "):
+            with (
+                self.subTest(value=value),
+                patch.dict(
+                    os.environ,
+                    {
+                        "ARTEMIS_BASE_URL": "",
+                        "ARTEMIS_DAEMON_HOST": "127.0.0.1",
+                        "ARTEMIS_DAEMON_PORT": value,
+                    },
+                    clear=False,
+                ),
+            ):
+                client = ArtemisClient(transport=self.transport)
+                self.assertEqual(client.base_url, "http://127.0.0.1:8000")
+
+    def test_default_url_rejects_invalid_daemon_port_environment(self) -> None:
+        for value in ("junk", "0", "-1", "65536"):
+            with (
+                self.subTest(value=value),
+                patch.dict(
+                    os.environ,
+                    {
+                        "ARTEMIS_BASE_URL": "",
+                        "ARTEMIS_DAEMON_HOST": "127.0.0.1",
+                        "ARTEMIS_DAEMON_PORT": value,
+                    },
+                    clear=False,
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "ARTEMIS_DAEMON_PORT.*1 to 65535"):
+                    ArtemisClient(transport=self.transport)
 
     async def test_submit_sends_idempotent_session_id(self) -> None:
         task_id = "00000000-0000-4000-8000-000000000123"

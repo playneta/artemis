@@ -226,10 +226,9 @@ class IntegrationHostProbe(BaseProbe):
     async def probe(self) -> ProbeResult:
         # Lazy imports keep this module importable in stripped test environments
         # and avoid a core -> runtime import at package import time.
+        from artemis.config import get_daemon_port
         from artemis.config.paths import ROOT_DIR, get_env_file, is_source_checkout
         from artemis.runtime.daemon_client import (
-            DEFAULT_DAEMON_HOST,
-            DEFAULT_DAEMON_PORT,
             daemon_log_path,
             is_artemis_daemon,
             is_standalone_forced,
@@ -247,6 +246,35 @@ class IntegrationHostProbe(BaseProbe):
         runner_python = venv_python if venv_exists else server_python
         interpreter_matches_venv = venv_exists and _same_file(server_python, venv_python)
         mcp_client = detect_mcp_client()
+        daemon_host = os.environ.get("ARTEMIS_DAEMON_HOST", "127.0.0.1")
+        try:
+            daemon_port = get_daemon_port()
+        except ValueError as exc:
+            return ProbeResult(
+                id=self.probe_id,
+                category=self.category,
+                title="MCP / IDE Integration Host",
+                status=ProbeStatus.FAIL,
+                is_blocker=True,
+                summary="Invalid Daemon Port",
+                description=str(exc),
+                metadata={
+                    "daemon": {
+                        "host": daemon_host,
+                        "port": os.environ.get("ARTEMIS_DAEMON_PORT"),
+                    }
+                },
+                actions=[
+                    ProbeAction(
+                        action_type="hint",
+                        label="Fix Daemon Port",
+                        payload=(
+                            "Set ARTEMIS_DAEMON_PORT to an integer from 1 to 65535, "
+                            "or unset it to use port 8000, then restart Artemis."
+                        ),
+                    )
+                ],
+            )
 
         env_file = Path(get_env_file())
         traces_dir, traces_error = resolve_traces_dir()
@@ -259,7 +287,7 @@ class IntegrationHostProbe(BaseProbe):
         # Identity, not liveness: a dev server squatting on the port answers
         # HTTP too, and must show up as a hijacked port, not as the daemon.
         daemon_reachable = False if standalone else is_artemis_daemon()
-        port_in_use = is_port_in_use(DEFAULT_DAEMON_PORT, DEFAULT_DAEMON_HOST)
+        port_in_use = is_port_in_use(daemon_port, daemon_host)
         port_hijacked = port_in_use and not daemon_reachable and not standalone
 
         metadata: dict[str, Any] = {
@@ -278,8 +306,8 @@ class IntegrationHostProbe(BaseProbe):
             "traces_dir_writable": traces_writable,
             "traces_dir_error": traces_error,
             "daemon": {
-                "host": DEFAULT_DAEMON_HOST,
-                "port": DEFAULT_DAEMON_PORT,
+                "host": daemon_host,
+                "port": daemon_port,
                 "standalone_forced": standalone,
                 "reachable": daemon_reachable,
                 "port_in_use": port_in_use,
@@ -310,14 +338,14 @@ class IntegrationHostProbe(BaseProbe):
         if port_hijacked:
             status = ProbeStatus.WARN if status is ProbeStatus.PASS else status
             problems.append(
-                f"port {DEFAULT_DAEMON_PORT} is held by a process that is not the Artemis daemon"
+                f"port {daemon_port} is held by a process that is not the Artemis daemon"
             )
             actions.append(
                 ProbeAction(
                     action_type="hint",
                     label="Free the Daemon Port",
                     payload=(
-                        f"Another program is listening on {DEFAULT_DAEMON_HOST}:{DEFAULT_DAEMON_PORT}"
+                        f"Another program is listening on {daemon_host}:{daemon_port}"
                         " (often a dev server). Stop it, or set ARTEMIS_DAEMON_PORT to a free port in"
                         " the MCP server's env block and restart the MCP server. Tasks still run in"
                         " standalone mode meanwhile, without the shared scheduler."

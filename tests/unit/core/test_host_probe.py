@@ -124,6 +124,20 @@ async def test_daemon_port_held_by_other_process_warns(host_env, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_invalid_daemon_port_is_reported_as_probe_failure(host_env, monkeypatch):
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "not-a-port")
+
+    result = await IntegrationHostProbe().probe()
+
+    assert result.status is ProbeStatus.FAIL
+    assert result.is_blocker is True
+    assert result.summary == "Invalid Daemon Port"
+    assert "1 to 65535" in result.description
+    fix = next(action for action in result.actions if action.label == "Fix Daemon Port")
+    assert "unset" in fix.payload
+
+
+@pytest.mark.asyncio
 async def test_daemon_not_running_and_port_free_is_informational(host_env, monkeypatch):
     monkeypatch.setattr("artemis.runtime.daemon_client.is_artemis_daemon", lambda: False)
     monkeypatch.setattr("artemis.runtime.server_lifecycle.is_port_in_use", lambda *a, **k: False)

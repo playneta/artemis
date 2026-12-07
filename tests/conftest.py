@@ -19,16 +19,39 @@ integration and end-to-end trees remain directly runnable, and receive stable
 markers here so callers can select them without relying on filename patterns.
 """
 
+import os
 from pathlib import Path
 
 import pytest
 
-from artemis.drivers.mock.mock_driver import MockDeviceDriver
+_DAEMON_ENV_NAMES = (
+    "ARTEMIS_DAEMON_PORT",
+    "ARTEMIS_DAEMON_HOST",
+    "ARTEMIS_IPC_PORT",
+    "ARTEMIS_SERVER_HOST",
+    "ANTIGRAVITY_SIDECAR_WEB_PORT",
+    "ARTEMIS_LIFECYCLE_TOKEN",
+    "ARTEMIS_UVICORN_RELOAD_PARENT_PID",
+)
+
+# Collection imports Artemis modules before fixtures run. Remove shell-level
+# daemon routing before those imports create compatibility aliases and tokens.
+for _daemon_env_name in _DAEMON_ENV_NAMES:
+    os.environ.pop(_daemon_env_name, None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_daemon_environment(monkeypatch):
+    """Prevent a developer shell's daemon endpoint from leaking between tests."""
+    for name in _DAEMON_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
 def mock_driver():
     """Provide an isolated mock mobile driver."""
+    from artemis.drivers.mock.mock_driver import MockDeviceDriver
+
     return MockDeviceDriver(device_id="fixture-mock-device", width=1080, height=2400)
 
 

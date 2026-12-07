@@ -252,6 +252,24 @@ if __name__ == "__main__":
 * **开发者命令行 CLI (`uv run artemis run`)**：支持通过终端直接执行自动化测试用例、探索性稳定性巡检或 AndroidWorld 基准评测，提供高保真结构化终端输出；
 * **Python SDK**：作为标准 Python 库集成至现有自动化测试框架（如 pytest）或 CI/CD 流水线，提供基于 Pydantic 的强类型结构化结果与断言支持。
 
+### 多个本地守护进程
+
+在每个守护进程对应的 MCP 或 CLI 客户端环境中，将 `ARTEMIS_DAEMON_PORT`
+设置为相同的 HTTP 端口。后台启动会把该端口自动传给守护进程及其工作进程；
+前台服务使用显式的 `--port`。省略 `--port` 时，`artemis ui`、`restart`、
+`stop` 和 `status` 也会读取 `ARTEMIS_DAEMON_PORT`。
+
+端口 `8000` 保留旧版 IPC、暂停标记和 `.artemis_server.json` 元数据路径。
+其他端口分别使用应用目录中的 `.artemis_ipc_port-<port>`、
+`.artemis_paused-<port>` 和 `.artemis_server-<port>.json`。生命周期命令和任务停止
+只作用于所选守护进程及其工作进程。只有所有本地守护进程均运行包含此变更的版本时，
+才能保证停止操作的隔离性；旧版的 8000 端口守护进程仍可能停止新版守护进程的工作进程。
+
+工作进程会优先使用所属守护进程发布的 scoped IPC 文件，而不是继承的
+`ARTEMIS_IPC_PORT`；因此，只要 scoped 文件存在，守护进程重启后就不会被陈旧的继承值
+重定向到其他监听器。如果 scoped 文件不存在，继承值仍作为兼容性回退，并不会被单独
+验证身份；手动把工作进程移到另一个守护进程时应清除此变量。
+
 <a id="on-device-helper"></a>
 ## ARTEMIS 会在手机上安装什么
 

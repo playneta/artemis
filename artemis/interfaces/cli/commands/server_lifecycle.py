@@ -26,6 +26,7 @@ from rich.panel import Panel
 from rich.table import Table
 import typer
 
+from artemis.config import get_daemon_port
 from artemis.interfaces.cli.commands.ui import (
     ensure_showcase_built,
     load_session_reconciler,
@@ -70,9 +71,9 @@ def restart_command(
         ),
     ] = "127.0.0.1",
     port: Annotated[
-        int,
+        int | None,
         typer.Option("--port", "-p", help="Port to run the unified UI server on."),
-    ] = 8000,
+    ] = None,
     open_browser: Annotated[
         bool,
         typer.Option(
@@ -110,6 +111,7 @@ def restart_command(
     ] = True,
 ) -> None:
     """Restart the Artemis Web UI server, terminating any existing instance on the port."""
+    port = get_daemon_port() if port is None else get_daemon_port(port)
     console.print()
     if reload and daemon:
         # uvicorn auto-reload requires an attached terminal session.
@@ -201,9 +203,9 @@ def restart_command(
 
 def stop_command(
     port: Annotated[
-        int,
+        int | None,
         typer.Option("--port", "-p", help="Port of the Artemis server to stop."),
-    ] = 8000,
+    ] = None,
     force: Annotated[
         bool,
         typer.Option(
@@ -214,6 +216,7 @@ def stop_command(
     ] = False,
 ) -> None:
     """Stop any running Artemis Web UI / server instance on the given port."""
+    port = get_daemon_port() if port is None else get_daemon_port(port)
     console.print()
     existing_pids = find_server_pids(port)
     if existing_pids:
@@ -259,11 +262,12 @@ def stop_command(
 
 def status_command(
     port: Annotated[
-        int,
+        int | None,
         typer.Option("--port", "-p", help="Port to query for Artemis server status."),
-    ] = 8000,
+    ] = None,
 ) -> None:
     """Check whether the Artemis server is currently running and display runtime metadata."""
+    port = get_daemon_port() if port is None else get_daemon_port(port)
     console.print()
     status = get_server_status(port=port)
 

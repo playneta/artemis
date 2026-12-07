@@ -16,7 +16,8 @@ import asyncio
 from collections.abc import Callable
 from typing import Any
 
-from artemis.config import PAUSE_FILE
+from artemis.config import get_pause_file
+from artemis.config.daemon import get_import_safe_daemon_port
 from artemis.runtime.process_probe import pid_is_alive
 
 
@@ -28,7 +29,10 @@ class ServerState:
         self.ipc_server: asyncio.Server | None = None
         self.ipc_serve_task: asyncio.Task | None = None
         self.ipc_port: int | None = None
-        self.port: int = 8000
+        # A uvicorn reload child imports this module without calling
+        # run_ui_server. Honor its inherited daemon scope without making a bad
+        # environment value fatal at import time.
+        self.port: int = get_import_safe_daemon_port()
         self.host: str = "127.0.0.1"
         self.is_shutting_down: bool = False
 
@@ -179,15 +183,16 @@ class ServerState:
 
     @property
     def is_paused(self) -> bool:
-        return PAUSE_FILE.exists()
+        return get_pause_file().exists()
 
     @property
     def paused_error(self) -> str | None:
         """Return the persisted pause reason for clients that missed the SSE event."""
-        if not PAUSE_FILE.exists():
+        pause_file = get_pause_file()
+        if not pause_file.exists():
             return None
         try:
-            message = PAUSE_FILE.read_text(encoding="utf-8", errors="replace").strip()
+            message = pause_file.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             return "AI model request failed. The task is paused."
         if message.startswith("LLM Error: "):

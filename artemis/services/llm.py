@@ -35,9 +35,11 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from artemis.config import (
-    PAUSE_FILE,
     LLMWithFallback,
+    atomic_write_runtime_file,
+    clear_runtime_file,
     get_default_llm_config,
+    get_pause_file,
     settings,
 )
 from artemis.context import ArtemisContext
@@ -302,9 +304,9 @@ def _handle_llm_pause_and_resume(last_error: Exception) -> Path:
         err_msg = err_msg[:1000] + "... [Truncated by LLM Wrapper]"
 
     llm_logger.warning(f"LLM Error: {err_msg}. Pausing execution to wait for resume signal...")
-    pause_file = PAUSE_FILE
+    pause_file = get_pause_file()
     try:
-        pause_file.write_text(f"LLM Error: {err_msg}", encoding="utf-8")
+        atomic_write_runtime_file(pause_file, f"LLM Error: {err_msg}")
     except (OSError, UnicodeError):
         pass
 
@@ -492,7 +494,7 @@ async def _run_with_recovery[T](
                 f" ({settings.LLM_PAUSE_TIMEOUT_SECONDS:.0f}s) exceeded; giving up."
             )
             try:
-                pause_file.unlink(missing_ok=True)
+                clear_runtime_file(pause_file)
             except OSError:
                 pass
             raise LLMExhaustedError(
@@ -861,11 +863,11 @@ async def acomplete_structured(
 
 
 # Wraps every LLM call: tells the user when a call is slow and enforces a hard
-# timeout. The timeout does not count while the task is paused (PAUSE_FILE).
+# timeout. The timeout does not count while the task is paused.
 invoke_llm_with_timeout_message = LLMWaitNotice(
     notify=user_messages_logger.info,
     on_timeout=user_messages_logger.error,
-    hold=lambda: PAUSE_FILE.exists(),
+    hold=lambda: get_pause_file().exists(),
     default_hard_timeout=180,
 ).__call__
 

@@ -303,6 +303,7 @@ def test_waiting_acquire_can_be_cancelled_without_leaving_a_ticket():
 
 def test_active_owner_is_discoverable_and_can_be_annotated(monkeypatch):
     monkeypatch.setenv("ARTEMIS_TASK_INGRESS", "cli")
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
     monkeypatch.delenv("ARTEMIS_SESSION_ID", raising=False)
     owner_lock = DeviceExecutionLock("emulator-5554", "CLI task")
     owner_lock.acquire()
@@ -311,6 +312,7 @@ def test_active_owner_is_discoverable_and_can_be_annotated(monkeypatch):
         assert owner is not None
         assert owner.pid == owner_lock._read_owner(owner_lock.path).pid
         assert owner.ingress == "cli"
+        assert owner.daemon_port == 8001
         assert owner.session_id is None
         assert DeviceExecutionLock.is_active_owner(owner)
 
@@ -322,6 +324,7 @@ def test_active_owner_is_discoverable_and_can_be_annotated(monkeypatch):
         assert annotated is not None
         assert annotated.session_id == "cli-session"
         assert annotated.ingress == "cli"
+        assert annotated.daemon_port == 8001
     finally:
         owner_lock.release()
 
