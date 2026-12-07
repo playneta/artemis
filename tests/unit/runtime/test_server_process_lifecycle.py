@@ -184,24 +184,49 @@ def test_process_table_port_resolution(cmdline, environment, selected):
     assert not _cmdline_selects_port_with_env(cmdline, 9000, environment)
 
 
-def test_process_table_fallback_uses_process_environment(monkeypatch):
+def test_process_table_fallback_requires_exact_daemon_argv(monkeypatch):
     import psutil
 
     class Process:
-        info = {"pid": 4242, "cmdline": ["artemis", "ui"]}
+        def __init__(self, pid, cmdline, environment=None, denied=False):
+            self.info = {"pid": pid, "cmdline": cmdline}
+            self.environment = environment or {}
+            self.denied = denied
 
-        @staticmethod
-        def environ():
-            return {"ARTEMIS_DAEMON_PORT": "8001"}
+        def environ(self):
+            if self.denied:
+                raise psutil.AccessDenied(self.info["pid"])
+            return self.environment
+
+    python = os.sys.executable
+    processes = [
+        Process(4242, [python, "/venv/bin/artemis", "ui"]),
+        Process(4343, [python, "-m", "apps.admin_console.server"]),
+        Process(4444, [python, "/venv/bin/artemis-admin"]),
+        Process(
+            5001,
+            [python, "/venv/bin/artemis", "ui"],
+            {"ARTEMIS_DAEMON_PORT": "8001"},
+        ),
+        Process(5002, [python, "/venv/bin/artemis", "ui", "-p8001"]),
+        Process(5003, [python, "/venv/bin/artemis", "ui"], denied=True),
+        Process(5004, [python, "/venv/bin/artemis", "ui", "--port=8001"], denied=True),
+        Process(6001, [python, "/venv/bin/artemis", "run", "tap the ui button"]),
+        Process(6002, [python, "/Users/luis/.venv/bin/artemis", "mcp"]),
+        Process(6003, ["/usr/bin/uv", "run", "artemis", "ui", "--open"]),
+        Process(6004, [python, "/venv/bin/artemis", "restart", "--foreground"]),
+        Process(6005, [python, "/venv/bin/artemis", "restart"]),
+        Process(6006, [python, "-m", "apps.admin_console.server_helper"]),
+    ]
 
     monkeypatch.setattr("artemis.runtime.server_lifecycle.shutil.which", lambda _name: None)
     monkeypatch.setattr("artemis.runtime.server_lifecycle.is_port_in_use", lambda _port: True)
     monkeypatch.setattr(psutil, "net_connections", MagicMock(side_effect=psutil.AccessDenied()))
-    monkeypatch.setattr(psutil, "process_iter", lambda _attrs: [Process()])
+    monkeypatch.setattr(psutil, "process_iter", lambda _attrs: processes)
     monkeypatch.setattr("artemis.runtime.server_lifecycle.read_server_info", lambda _port: None)
 
-    assert find_server_pids(8001) == [4242]
-    assert find_server_pids(8000) == []
+    assert find_server_pids(8000) == [4242, 4343, 4444, 6003, 6004]
+    assert find_server_pids(8001) == [5001, 5002, 5004]
 
 
 def test_request_graceful_shutdown_uses_metadata_token(monkeypatch):
@@ -348,6 +373,7 @@ async def test_api_shutdown_signals_reload_parent_after_response(monkeypatch):
     monkeypatch.setenv("ARTEMIS_UVICORN_RELOAD_PARENT_PID", "4321")
     kill = MagicMock()
     monkeypatch.setattr("apps.admin_console.routers.system.os.kill", kill)
+    monkeypatch.setattr("apps.admin_console.routers.system.os.getppid", lambda: 4321)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as client:
         response = await client.post(
@@ -358,3 +384,25 @@ async def test_api_shutdown_signals_reload_parent_after_response(monkeypatch):
         await asyncio.sleep(0.1)
 
     kill.assert_called_once_with(4321, signal.SIGINT)
+
+
+@pytest.mark.asyncio
+async def test_api_shutdown_does_not_signal_stale_reload_parent(monkeypatch):
+    import signal
+
+    app.state.uvicorn_server = None
+    monkeypatch.setenv("ARTEMIS_UVICORN_RELOAD_PARENT_PID", "4321")
+    monkeypatch.setattr("apps.admin_console.routers.system.os.getppid", lambda: 9999)
+    monkeypatch.setattr("apps.admin_console.routers.system.os.getpid", lambda: 8765)
+    kill = MagicMock()
+    monkeypatch.setattr("apps.admin_console.routers.system.os.kill", kill)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as client:
+        response = await client.post(
+            "/api/system/shutdown",
+            headers={"X-Artemis-Lifecycle-Token": LIFECYCLE_TOKEN},
+        )
+        assert response.status_code == 202
+        await asyncio.sleep(0.1)
+
+    kill.assert_called_once_with(8765, signal.SIGINT)

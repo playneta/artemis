@@ -201,19 +201,21 @@ def _cmdline_selects_port(cmdline: list[str], port: int) -> bool:
     return _cmdline_selects_port_with_env(cmdline, port, {})
 
 
-def _cmdline_selects_port_with_env(cmdline: list[str], port: int, environ: dict[str, str]) -> bool:
-    """Resolve all CLI port spellings, then process env, then legacy 8000."""
-    explicit: str | None = None
+def _explicit_port_from_cmdline(cmdline: list[str]) -> str | None:
+    """Return an explicitly selected CLI port in any supported spelling."""
     for index, token in enumerate(cmdline):
         if token in ("--port", "-p") and index + 1 < len(cmdline):
-            explicit = cmdline[index + 1]
-            break
+            return cmdline[index + 1]
         if token.startswith("--port="):
-            explicit = token.partition("=")[2]
-            break
+            return token.partition("=")[2]
         if token.startswith("-p") and token != "-p":
-            explicit = token[2:]
-            break
+            return token[2:]
+    return None
+
+
+def _cmdline_selects_port_with_env(cmdline: list[str], port: int, environ: dict[str, str]) -> bool:
+    """Resolve all CLI port spellings, then process env, then legacy 8000."""
+    explicit = _explicit_port_from_cmdline(cmdline)
 
     try:
         selected = (
@@ -224,6 +226,31 @@ def _cmdline_selects_port_with_env(cmdline: list[str], port: int, environ: dict[
     except ValueError:
         return False
     return selected == get_daemon_port(port)
+
+
+def _is_artemis_server_cmdline(cmdline: list[str]) -> bool:
+    """Recognize daemon entry points from exact argv structure.
+
+    Process-table fallback is a last-resort termination path, so free-form
+    substring matches are deliberately forbidden here.
+    """
+    for index, token in enumerate(cmdline):
+        executable = Path(token).name
+        if executable == "artemis-admin":
+            return True
+        if executable != "artemis" or index + 1 >= len(cmdline):
+            continue
+        subcommand = cmdline[index + 1]
+        if subcommand == "ui":
+            return True
+        if subcommand == "restart" and "--foreground" in cmdline[index + 2 :]:
+            return True
+    return any(
+        token == "-m"
+        and index + 1 < len(cmdline)
+        and cmdline[index + 1] == "apps.admin_console.server"
+        for index, token in enumerate(cmdline)
+    )
 
 
 def find_server_pids(port: int | None = None) -> list[int]:
@@ -321,19 +348,19 @@ def find_server_pids(port: int | None = None) -> list[int]:
             for proc in psutil.process_iter(["pid", "cmdline"]):
                 try:
                     cmdline_parts = proc.info.get("cmdline") or []
-                    cmdline = " ".join(cmdline_parts)
-                    is_server = (
-                        "apps.admin_console.server" in cmdline
-                        or "artemis-admin" in cmdline
-                        or ("artemis" in cmdline and "ui" in cmdline)
-                    )
-                    try:
-                        process_env = proc.environ() or {}
-                    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError, AttributeError):
+                    if not _is_artemis_server_cmdline(cmdline_parts):
+                        continue
+                    explicit_port = _explicit_port_from_cmdline(cmdline_parts)
+                    if explicit_port is None:
+                        try:
+                            process_env = proc.environ() or {}
+                        except (psutil.Error, OSError, AttributeError):
+                            # Without an explicit port, unreadable environment
+                            # means the process cannot be attributed safely.
+                            continue
+                    else:
                         process_env = {}
-                    if is_server and _cmdline_selects_port_with_env(
-                        cmdline_parts, port, process_env
-                    ):
+                    if _cmdline_selects_port_with_env(cmdline_parts, port, process_env):
                         if proc.info.get("pid"):
                             discovered.add(proc.info["pid"])
                 except (psutil.NoSuchProcess, psutil.AccessDenied):

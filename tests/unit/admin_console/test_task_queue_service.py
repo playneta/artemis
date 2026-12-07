@@ -1013,6 +1013,72 @@ def test_targeted_stop_cancels_stale_own_running_session(monkeypatch):
     )
 
 
+def test_targeted_stop_uses_live_worker_daemon_environment(monkeypatch):
+    import psutil
+
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    repo = MagicMock()
+    repo.get_session_by_id.return_value = {
+        "session_id": "reconnected-session",
+        "status": "running",
+        "pid": 24680,
+    }
+    repo.process_is_alive.return_value = True
+    process = MagicMock()
+    process.environ.return_value = {"ARTEMIS_DAEMON_PORT": "8001"}
+
+    with (
+        patch.object(DeviceExecutionLock, "get_active_owners", return_value={}),
+        patch.object(DeviceExecutionLock, "get_active_owner", return_value=None),
+        patch.object(DeviceExecutionLock, "get_queued_tasks", return_value=[]),
+        patch.object(DeviceExecutionLock, "cleanup_stale_locks", return_value=0),
+        patch.object(
+            TaskQueueService, "_stop_worker_gracefully", return_value=(True, False)
+        ) as stop_worker,
+        patch.object(TaskQueueService, "ensure_worker_running"),
+        patch.object(psutil, "Process", return_value=process),
+        patch("apps.admin_console.services.task_queue_service.session_repo", repo),
+        patch("apps.admin_console.services.task_queue_service.trace_store"),
+    ):
+        assert task_queue_service.stop_tasks(session_id="reconnected-session")
+
+    stop_worker.assert_called_once_with(24680, session_id="reconnected-session")
+
+
+@pytest.mark.parametrize("process_access", ["foreign", "denied"])
+def test_targeted_stop_rejects_live_worker_not_owned_by_daemon(monkeypatch, process_access):
+    import psutil
+
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    repo = MagicMock()
+    repo.get_session_by_id.return_value = {
+        "session_id": "other-session",
+        "status": "running",
+        "pid": 13579,
+    }
+    repo.process_is_alive.return_value = True
+    process = MagicMock()
+    if process_access == "foreign":
+        process.environ.return_value = {"ARTEMIS_DAEMON_PORT": "8002"}
+    else:
+        process.environ.side_effect = psutil.AccessDenied(13579)
+
+    with (
+        patch.object(DeviceExecutionLock, "get_active_owners", return_value={}),
+        patch.object(DeviceExecutionLock, "get_active_owner", return_value=None),
+        patch.object(DeviceExecutionLock, "get_queued_tasks", return_value=[]),
+        patch.object(
+            TaskQueueService, "_stop_worker_gracefully", return_value=(True, False)
+        ) as stop_worker,
+        patch.object(TaskQueueService, "ensure_worker_running"),
+        patch.object(psutil, "Process", return_value=process),
+        patch("apps.admin_console.services.task_queue_service.session_repo", repo),
+    ):
+        assert not task_queue_service.stop_tasks(session_id="other-session")
+
+    stop_worker.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("daemon_port", "queued_port", "expected"),
     [(8001, 8001, True), (8001, 8000, False), (8000, None, True)],

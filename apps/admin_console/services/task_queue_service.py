@@ -1348,6 +1348,24 @@ class TaskQueueService:
             None,
         )
 
+    @staticmethod
+    def _worker_pid_belongs_to_daemon(pid: Any, local_pids: set[Any]) -> bool:
+        """Return whether a live worker PID can be attributed to this daemon."""
+        if pid in local_pids:
+            return True
+        try:
+            import psutil
+
+            process_env = psutil.Process(int(pid)).environ()
+        except (psutil.Error, OSError, AttributeError, TypeError, ValueError):
+            return False
+        if "ARTEMIS_DAEMON_PORT" not in process_env:
+            return False
+        try:
+            return get_daemon_port(process_env["ARTEMIS_DAEMON_PORT"]) == get_daemon_port()
+        except ValueError:
+            return False
+
     @classmethod
     def _resolve_stopped_session_id(
         cls,
@@ -1463,9 +1481,11 @@ class TaskQueueService:
                     stopped = DeviceExecutionLock.cancel_reservation(q_item.get("token"))
                     break
             # Fallback 2: reconcile a running database row. A live PID is
-            # stoppable only when this daemon advertised it in active
-            # connections; a dead/missing PID is safe to cancel because no
-            # neighboring worker can be affected.
+            # stoppable when this daemon advertised it in active connections
+            # or its process environment identifies this daemon. The latter
+            # preserves ownership across daemon restarts/IPC reconnects.
+            # A dead/missing PID is safe to cancel because no neighboring
+            # worker can be affected.
             if not stopped:
                 row = session_repo.get_session_by_id(target_sid)
                 local_pids = {
@@ -1476,7 +1496,7 @@ class TaskQueueService:
                 if row and row.get("status") == "running":
                     row_pid = row.get("pid")
                     row_is_alive = bool(row_pid and session_repo.process_is_alive(row_pid))
-                    if row_is_alive and row_pid not in local_pids:
+                    if row_is_alive and not cls._worker_pid_belongs_to_daemon(row_pid, local_pids):
                         return stopped, is_local_owner, reservation_cancelled
                     if row_is_alive:
                         try:

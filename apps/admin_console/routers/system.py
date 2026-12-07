@@ -621,23 +621,46 @@ async def shutdown_server_endpoint(request: Request):
         # Let Starlette flush the accepted response before Uvicorn leaves its
         # main loop and invokes the FastAPI shutdown lifecycle.
         await asyncio.sleep(0.05)
-        state.is_shutting_down = True
-        state.shutdown_event.set()
+        shutdown_requested = False
         if server is not None:
             server.should_exit = True
-            return
-        try:
-            parent_pid = int(reload_parent_pid or "")
-            shutdown_signal = (
-                getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM)
-                if sys.platform == "win32"
-                else signal.SIGINT
-            )
-            os.kill(parent_pid, shutdown_signal)
-        except (OSError, TypeError, ValueError):
-            # The parent can exit between authentication and response flush;
-            # its child then terminates as part of the reloader teardown.
-            pass
+            shutdown_requested = True
+        else:
+            try:
+                parent_pid = int(reload_parent_pid or "")
+            except (TypeError, ValueError):
+                parent_pid = None
+
+            if parent_pid is not None and os.getppid() == parent_pid:
+                try:
+                    shutdown_signal = (
+                        getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM)
+                        if sys.platform == "win32"
+                        else signal.SIGINT
+                    )
+                    os.kill(parent_pid, shutdown_signal)
+                    shutdown_requested = True
+                except OSError:
+                    # The reloader exited after the parent check. Shut down
+                    # this orphaned child through its own Uvicorn signal path.
+                    pass
+
+            if not shutdown_requested:
+                try:
+                    if sys.platform == "win32":
+                        # CTRL_BREAK requires a shared console/process group;
+                        # raising SIGINT locally reaches Uvicorn's installed
+                        # handler without pretending a parent signal worked.
+                        signal.raise_signal(signal.SIGINT)
+                    else:
+                        os.kill(os.getpid(), signal.SIGINT)
+                    shutdown_requested = True
+                except (OSError, ValueError):
+                    pass
+
+        if shutdown_requested:
+            state.is_shutting_down = True
+            state.shutdown_event.set()
 
     asyncio.create_task(_shutdown_after_response())
 
