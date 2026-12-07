@@ -16,6 +16,7 @@
 
 from contextlib import contextmanager
 import hashlib
+import ipaddress
 import os
 from pathlib import Path
 import tempfile
@@ -159,6 +160,19 @@ def read_ipc_port() -> int | None:
         import json
 
         host = os.environ.get("ARTEMIS_DAEMON_HOST", "127.0.0.1")
+        try:
+            is_loopback = (
+                host.casefold() == "localhost" or ipaddress.ip_address(host.strip("[]")).is_loopback
+            )
+        except ValueError:
+            is_loopback = False
+        if not is_loopback:
+            logger.debug(
+                "Skipping IPC discovery through non-loopback daemon host %r; "
+                "the IPC server is local-only",
+                host,
+            )
+            return None
         port = get_daemon_port()
         req = urllib.request.Request(
             f"http://{host}:{port}/api/status",

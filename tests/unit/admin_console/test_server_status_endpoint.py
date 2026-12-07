@@ -59,7 +59,7 @@ async def test_server_status_uses_inherited_port_in_reload_child(monkeypatch):
     from artemis.runtime import server_lifecycle
 
     monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
-    state.port = 8000
+    monkeypatch.setattr(state, "port", 8000)
     monkeypatch.setattr(server_lifecycle, "read_server_info", lambda: None)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as ac:

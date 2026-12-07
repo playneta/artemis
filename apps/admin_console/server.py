@@ -522,7 +522,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.port is not None:
         port = get_daemon_port(args.port)
-    elif "ANTIGRAVITY_SIDECAR_WEB_PORT" in os.environ:
+    elif os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT", "").strip():
         port = get_daemon_port(os.environ["ANTIGRAVITY_SIDECAR_WEB_PORT"])
     else:
         port = get_daemon_port()

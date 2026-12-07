@@ -168,6 +168,21 @@ def test_server_main_explicit_port_ignores_invalid_daemon_env(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("sidecar_port", "expected_port"),
+    [("", 8001), ("   ", 8001), ("9000", 9000)],
+)
+def test_server_main_ignores_blank_sidecar_port(monkeypatch, sidecar_port, expected_port):
+    run_server = MagicMock()
+    monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
+    monkeypatch.setenv("ANTIGRAVITY_SIDECAR_WEB_PORT", sidecar_port)
+    monkeypatch.setattr(server_module, "run_ui_server", run_server)
+
+    server_module.main([])
+
+    run_server.assert_called_once_with(host="127.0.0.1", port=expected_port)
+
+
+@pytest.mark.parametrize(
     ("cmdline", "environment", "selected"),
     [
         (["python", "-m", "apps.admin_console.server"], {}, 8000),
@@ -323,7 +338,7 @@ async def test_api_restart_endpoint(monkeypatch):
     from apps.admin_console.core.state import state
 
     monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
-    state.port = 8000
+    monkeypatch.setattr(state, "port", 8000)
     with patch("threading.Thread") as mock_thread:
         mock_instance = MagicMock()
         mock_thread.return_value = mock_instance

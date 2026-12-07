@@ -127,6 +127,10 @@ def spawn_daemon(
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONUTF8"] = "1"
     env["ARTEMIS_DAEMON_PORT"] = str(port)
+    # A newly spawned daemon publishes its own IPC listener before accepting
+    # work. An inherited listener always belongs to the spawning process's
+    # scope, including when both use the legacy HTTP port 8000.
+    env.pop("ARTEMIS_IPC_PORT", None)
 
     cmd = [
         sys.executable,

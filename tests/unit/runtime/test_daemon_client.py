@@ -77,6 +77,24 @@ def test_spawn_daemon(tmp_path):
         assert mock_popen.call_args.kwargs["env"]["ARTEMIS_DAEMON_PORT"] == "9123"
 
 
+@pytest.mark.parametrize("daemon_port", [8000, 8001])
+def test_spawn_daemon_drops_inherited_ipc_port(tmp_path, monkeypatch, daemon_port):
+    monkeypatch.setenv("ARTEMIS_IPC_PORT", "49152")
+    mock_proc = MagicMock(pid=54321)
+    with (
+        patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
+        patch(
+            "artemis.runtime.daemon_client.daemon_log_path",
+            return_value=tmp_path / f"daemon-{daemon_port}.log",
+        ),
+    ):
+        assert spawn_daemon(host="127.0.0.1", port=daemon_port) is mock_proc
+
+    child_env = mock_popen.call_args.kwargs["env"]
+    assert child_env["ARTEMIS_DAEMON_PORT"] == str(daemon_port)
+    assert "ARTEMIS_IPC_PORT" not in child_env
+
+
 def test_ensure_daemon_running_when_already_active():
     with patch("artemis.runtime.daemon_client.is_daemon_running", return_value=True):
         ok, base_url = ensure_daemon_running(host="127.0.0.1", port=8000)

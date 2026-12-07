@@ -64,7 +64,11 @@ class ArtemisClientTests(unittest.IsolatedAsyncioTestCase):
                 self.subTest(value=value),
                 patch.dict(
                     os.environ,
-                    {"ARTEMIS_DAEMON_PORT": value},
+                    {
+                        "ARTEMIS_BASE_URL": "",
+                        "ARTEMIS_DAEMON_HOST": "127.0.0.1",
+                        "ARTEMIS_DAEMON_PORT": value,
+                    },
                     clear=False,
                 ),
             ):
@@ -77,7 +81,11 @@ class ArtemisClientTests(unittest.IsolatedAsyncioTestCase):
                 self.subTest(value=value),
                 patch.dict(
                     os.environ,
-                    {"ARTEMIS_DAEMON_PORT": value},
+                    {
+                        "ARTEMIS_BASE_URL": "",
+                        "ARTEMIS_DAEMON_HOST": "127.0.0.1",
+                        "ARTEMIS_DAEMON_PORT": value,
+                    },
                     clear=False,
                 ),
             ):

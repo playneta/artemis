@@ -219,18 +219,14 @@ def test_remote_discovery_ignores_legacy_files_and_queries_own_http_port(
     assert urlopen.call_args.args[0].full_url == "http://127.0.0.1:8001/api/status"
 
 
-def test_http_discovery_uses_configured_daemon_host(isolated_runtime, monkeypatch):
+def test_http_discovery_skips_non_loopback_daemon_host(isolated_runtime, monkeypatch):
     monkeypatch.setenv("ARTEMIS_DAEMON_PORT", "8001")
     monkeypatch.setenv("ARTEMIS_DAEMON_HOST", "daemon.internal")
-    response = MagicMock()
-    response.__enter__.return_value = response
-    response.status = 200
-    response.read.return_value = json.dumps({"ipc_port": 49161}).encode()
 
-    with patch("urllib.request.urlopen", return_value=response) as urlopen:
-        assert runtime.read_ipc_port() == 49161
+    with patch("urllib.request.urlopen") as urlopen:
+        assert runtime.read_ipc_port() is None
 
-    assert urlopen.call_args.args[0].full_url == "http://daemon.internal:8001/api/status"
+    urlopen.assert_not_called()
 
 
 def test_scoped_ipc_file_beats_live_stale_inherited_listener(isolated_runtime, monkeypatch):
@@ -263,7 +259,7 @@ def test_scoped_ipc_file_beats_live_stale_inherited_listener(isolated_runtime, m
         stale_listener.close()
 
 
-def test_runtime_write_and_owned_clear_are_serialized(tmp_path, monkeypatch):
+def test_runtime_write_and_owned_clear_are_serialized(isolated_runtime, tmp_path, monkeypatch):
     target = tmp_path / "state"
     writer_entered = threading.Event()
     allow_writer = threading.Event()
@@ -308,7 +304,9 @@ def test_runtime_locks_live_in_app_service_directory(isolated_runtime):
     assert not list(source_dir.glob("*.lock"))
 
 
-def test_runtime_atomic_replace_retries_transient_sharing_violation(tmp_path, monkeypatch):
+def test_runtime_atomic_replace_retries_transient_sharing_violation(
+    isolated_runtime, tmp_path, monkeypatch
+):
     from artemis.runtime import file_utils
 
     target = tmp_path / "state"
