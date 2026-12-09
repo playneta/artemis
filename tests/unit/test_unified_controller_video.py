@@ -15,6 +15,8 @@
 """Unit tests for UnifiedMobileController video recording and playback features."""
 
 import asyncio
+import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -716,25 +718,32 @@ async def test_next_segment_anchors_at_first_frame(mock_ctx, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recording_stage", ["initial", "segment"])
-@pytest.mark.parametrize("use_override", [True, False], ids=["env_override", "default_resolve"])
+@pytest.mark.parametrize("override_state", ["env_override", "default_resolve", "missing_override"])
 async def test_recording_uses_resolved_scrcpy(
-    mock_ctx, tmp_path, monkeypatch, recording_stage, use_override
+    mock_ctx, tmp_path, monkeypatch, recording_stage, override_state
 ):
     from artemis.toolchain import toolchain
 
-    default_scrcpy = tmp_path / "scrcpy"
+    binary_name = "scrcpy.exe" if os.name == "nt" else "scrcpy"
+    default_scrcpy = tmp_path / "standard" / binary_name
+    path_scrcpy = tmp_path / "path" / binary_name
     wrapper = tmp_path / "scrcpy wrapper"
-    for executable in (default_scrcpy, wrapper):
+    for executable in (default_scrcpy, path_scrcpy, wrapper):
+        executable.parent.mkdir(exist_ok=True)
         executable.touch()
         executable.chmod(0o755)
     monkeypatch.setattr(toolchain, "_cache", {})
     monkeypatch.setattr(toolchain, "_get_os_common_paths", lambda desc: [default_scrcpy])
+    monkeypatch.setenv("PATH", str(path_scrcpy.parent))
+    assert shutil.which("scrcpy") == str(path_scrcpy)
     monkeypatch.delenv("ARTEMIS_MOCK_DRIVER", raising=False)
-    if use_override:
+    if override_state == "env_override":
         monkeypatch.setenv("ARTEMIS_SCRCPY_PATH", str(wrapper))
+    elif override_state == "missing_override":
+        monkeypatch.setenv("ARTEMIS_SCRCPY_PATH", str(tmp_path / "missing scrcpy"))
     else:
         monkeypatch.delenv("ARTEMIS_SCRCPY_PATH", raising=False)
-    expected_executable = str((wrapper if use_override else default_scrcpy).resolve())
+    expected_executable = str(wrapper.resolve()) if override_state == "env_override" else "scrcpy"
 
     controller = UnifiedMobileController(mock_ctx)
     device_id = mock_ctx.device.device_id
