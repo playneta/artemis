@@ -715,6 +715,67 @@ async def test_next_segment_anchors_at_first_frame(mock_ctx, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recording_stage", ["initial", "segment"])
+@pytest.mark.parametrize("use_override", [True, False], ids=["env_override", "default_resolve"])
+async def test_recording_uses_resolved_scrcpy(
+    mock_ctx, tmp_path, monkeypatch, recording_stage, use_override
+):
+    from artemis.toolchain import toolchain
+
+    default_scrcpy = tmp_path / "scrcpy"
+    wrapper = tmp_path / "scrcpy wrapper"
+    for executable in (default_scrcpy, wrapper):
+        executable.touch()
+        executable.chmod(0o755)
+    monkeypatch.setattr(toolchain, "_cache", {})
+    monkeypatch.setattr(toolchain, "_get_os_common_paths", lambda desc: [default_scrcpy])
+    monkeypatch.delenv("ARTEMIS_MOCK_DRIVER", raising=False)
+    if use_override:
+        monkeypatch.setenv("ARTEMIS_SCRCPY_PATH", str(wrapper))
+    else:
+        monkeypatch.delenv("ARTEMIS_SCRCPY_PATH", raising=False)
+    expected_executable = str((wrapper if use_override else default_scrcpy).resolve())
+
+    controller = UnifiedMobileController(mock_ctx)
+    device_id = mock_ctx.device.device_id
+    remove_active_session(device_id)
+    proc = _FakeScrcpyProcess([b"INFO: Recording started to matroska file: x.mkv\n"])
+    session = RecordingSession(
+        video_id=uuid4(),
+        device_id=device_id,
+        start_time=time.time(),
+        local_video_path=tmp_path / "recording.mkv",
+    )
+    try:
+        with (
+            patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)) as spawn,
+            patch(
+                "artemis.controllers.unified_controller.get_android_display_state",
+                AsyncMock(return_value=(0, 1080, 2424)),
+            ),
+        ):
+            if recording_stage == "initial":
+                result = await controller.start_video_recording(output_dir=tmp_path)
+                assert result.success is True
+                output_path = tmp_path / "recording.mkv"
+            else:
+                assert await controller._start_next_recording_segment(session, (0, 1080, 2424))
+                output_path = tmp_path / "recording_001.mkv"
+
+        spawn.assert_awaited_once()
+        argv = spawn.await_args.args
+        assert argv[0] == expected_executable
+        assert argv[argv.index("--serial") + 1] == device_id
+        assert argv[argv.index("--record") + 1] == str(output_path)
+    finally:
+        active_session = get_active_session(device_id)
+        if active_session and active_session.watchdog_task:
+            active_session.watchdog_task.cancel()
+            await asyncio.gather(active_session.watchdog_task, return_exceptions=True)
+        remove_active_session(device_id)
+
+
+@pytest.mark.asyncio
 async def test_stop_recording_passes_session_offsets_to_manifest(mock_ctx, tmp_path):
     """The playlist manifest must carry each segment's real session-relative start."""
     controller = UnifiedMobileController(mock_ctx)
