@@ -1,4 +1,4 @@
-"""Review regressions and explicit on/off coverage; no real adb or daemon traffic."""
+"""Shared-ADB target binding and lifecycle coverage; no real adb or daemon traffic."""
 
 import asyncio
 import socket
@@ -127,7 +127,7 @@ def assert_restart_commands(run):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("socket", LOCAL_SOCKETS)
-async def test_round3_local_socket_allows_lifecycle_and_advice(monkeypatch, tmp_path, socket):
+async def test_local_socket_allows_lifecycle_and_advice(monkeypatch, tmp_path, socket):
     monkeypatch.setenv("ADB_SERVER_SOCKET", socket)
     assert local_adb_server_control_allowed()
     private, public = tmp_path / "adbkey", tmp_path / "adbkey.pub"
@@ -161,7 +161,7 @@ async def test_round3_local_socket_allows_lifecycle_and_advice(monkeypatch, tmp_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("activation", ["synchronize", "use_local", "worker"])
-async def test_round3_generated_local_socket_remains_local(monkeypatch, activation):
+async def test_generated_local_socket_remains_local(monkeypatch, activation):
     manager = AdbServerConnectionManager(env_files=[])
     if activation == "synchronize":
         manager.synchronize_environment()
@@ -186,7 +186,7 @@ async def test_round3_generated_local_socket_remains_local(monkeypatch, activati
         assert_restart_commands(run)
 
 
-def test_round3_clean_process_engine_import_preserves_local_lifecycle(tmp_path):
+def test_clean_process_engine_import_preserves_local_lifecycle(tmp_path):
     # A fresh Python process is necessary to exercise import-time activation.
     environment = {key: value for key, value in os.environ.items() if key not in LOCAL_ENV}
     for key, folder in [
@@ -234,7 +234,7 @@ with patch('subprocess.run') as run:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("environment", REMOTE_ENV)
-async def test_round3_local_then_remote_lifecycle_never_controls_shared_server(
+async def test_local_then_remote_lifecycle_never_controls_shared_server(
     monkeypatch, tmp_path, environment
 ):
     # The local-to-remote transition catches the original all-users regression.
@@ -266,9 +266,7 @@ async def test_round3_local_then_remote_lifecycle_never_controls_shared_server(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["missing", "disappeared"])
-async def test_round3_http_policy_rejections_use_envelope_and_keep_legacy_errors(
-    monkeypatch, reason
-):
+async def test_http_policy_rejections_use_envelope_and_keep_legacy_errors(monkeypatch, reason):
     failure = ValueError("requested device disappeared")
     serial = None if reason == "missing" else "wanted"
     with (
@@ -306,7 +304,7 @@ async def test_round3_http_policy_rejections_use_envelope_and_keep_legacy_errors
 @pytest.mark.parametrize(
     "error", ["ARTEMIS_REQUIRE_SERIAL is set: pass device_serial", "requested device disappeared"]
 )
-def test_round3_cli_daemon_rejection_is_terminal(monkeypatch, strict, error):
+def test_cli_daemon_rejection_is_terminal(monkeypatch, strict, error):
     from artemis.interfaces.cli.commands import run as cli
 
     if strict:
@@ -330,7 +328,7 @@ def test_round3_cli_daemon_rejection_is_terminal(monkeypatch, strict, error):
 
 @pytest.mark.parametrize("count", [0, 1, 2])
 @pytest.mark.parametrize("backend", ["auto", "uiautomator"])
-def test_round3_doctor_never_selects_helper_target_in_strict_mode(monkeypatch, count, backend):
+def test_doctor_never_selects_helper_target_in_strict_mode(monkeypatch, count, backend):
     from artemis.interfaces.cli.commands import doctor
     from artemis.runtime.helper_manager import helper_manager
 
@@ -365,7 +363,7 @@ def test_round3_doctor_never_selects_helper_target_in_strict_mode(monkeypatch, c
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("summary", ["Device Locked", "Lock State Unknown"])
-async def test_round3_strict_device_readiness_refusal_uses_rejected_envelope(monkeypatch, summary):
+async def test_strict_device_readiness_refusal_uses_rejected_envelope(monkeypatch, summary):
     from fastapi import HTTPException
 
     probe = adb_probe().model_copy(
@@ -389,7 +387,7 @@ async def test_round3_strict_device_readiness_refusal_uses_rejected_envelope(mon
     "name", ["ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_HOST", "ADB_HOST"]
 )
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
-def test_round3_each_host_alias_accepts_loopback_and_rejects_remote(monkeypatch, name, host):
+def test_each_host_alias_accepts_loopback_and_rejects_remote(monkeypatch, name, host):
     monkeypatch.setenv(name, host)
     assert local_adb_server_control_allowed()
     monkeypatch.setenv(name, "10.0.0.5")
@@ -398,7 +396,7 @@ def test_round3_each_host_alias_accepts_loopback_and_rejects_remote(monkeypatch,
 
 @pytest.mark.parametrize("name", ["ANDROID_ADB_SERVER_PORT", "ADB_PORT"])
 @pytest.mark.parametrize("port", ["15037", "0", "bad"])
-def test_round3_each_port_alias_rejects_nondefault_even_with_local_socket(monkeypatch, name, port):
+def test_each_port_alias_rejects_nondefault_even_with_local_socket(monkeypatch, name, port):
     assert local_adb_server_control_allowed()
     monkeypatch.setenv(name, port)
     assert not local_adb_server_control_allowed()
@@ -924,7 +922,7 @@ def test_cli_serial_sources_are_explicit_only_when_policy_enabled(monkeypatch, s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("corrupted", [False, True])
-async def test_round3_probe_restart_advice_local_then_remote(monkeypatch, tmp_path, corrupted):
+async def test_probe_restart_advice_local_then_remote(monkeypatch, tmp_path, corrupted):
     private, public = tmp_path / "key", tmp_path / "key.pub"
     if corrupted:
         private.write_bytes(b"")
@@ -947,7 +945,7 @@ async def test_round3_probe_restart_advice_local_then_remote(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("configured", [{"ADB_HOST": "remote.example"}, {"ADB_PORT": 15037}])
-def test_round3_configured_endpoint_still_protects_lifecycle(monkeypatch, configured):
+def test_configured_endpoint_still_protects_lifecycle(monkeypatch, configured):
     assert local_adb_server_control_allowed()
     for key, value in configured.items():
         monkeypatch.setattr(settings, key, value)
@@ -1003,7 +1001,7 @@ async def test_submission_probe_fallback_policy_on_off(monkeypatch, strict):
 
 
 @pytest.mark.parametrize("kind", ["connect", "connect_ex", "create_connection", "urlopen"])
-def test_round6_fixture_rejects_real_network(kind):
+def test_fixture_rejects_real_network(kind):
     if kind in ["connect", "connect_ex"]:
         with socket.socket() as connection:
             call = getattr(connection, kind)

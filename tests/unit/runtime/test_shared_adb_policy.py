@@ -1,4 +1,4 @@
-"""Coordinator review regressions. All external/device interactions are mocked."""
+"""Shared-ADB policy and guidance regressions; external/device interactions are mocked."""
 
 import asyncio
 import socket
@@ -103,7 +103,7 @@ def probe(summary="Ready", devices=None, corrupted=False):
         "validation_error",
     ],
 )
-async def test_round4_policy_rejection_has_machine_reason(monkeypatch, case):
+async def test_policy_rejection_has_machine_reason(monkeypatch, case):
     monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     serial = (
         "wanted"
@@ -139,7 +139,7 @@ async def test_round4_policy_rejection_has_machine_reason(monkeypatch, case):
 
 
 @pytest.mark.asyncio
-async def test_round4_queue_policy_rejection_reason_and_legacy_control(monkeypatch):
+async def test_queue_policy_rejection_reason_and_legacy_control(monkeypatch):
     with patch.object(device_pool, "validate_explicit_serial_async", return_value="device absent"):
         legacy = await TaskQueueService._reject_unavailable_device("wanted")
         assert legacy["status"] == "rejected" and "reason" not in legacy
@@ -155,7 +155,7 @@ async def test_round4_queue_policy_rejection_reason_and_legacy_control(monkeypat
 @pytest.mark.parametrize("client", ["run", "batch"])
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("reason", [None, "other_rejection", "serial_required"])
-def test_round4_cli_only_policy_reason_blocks_fallback(monkeypatch, client, strict, reason):
+def test_cli_only_policy_reason_blocks_fallback(monkeypatch, client, strict, reason):
     module = importlib.import_module(f"artemis.interfaces.cli.commands.{client}")
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
@@ -191,7 +191,7 @@ def test_round4_cli_only_policy_reason_blocks_fallback(monkeypatch, client, stri
 
 
 @pytest.mark.parametrize("reason", [None, "other_rejection", "serial_required"])
-def test_round4_mcp_preserves_daemon_reason_in_failed_trace(monkeypatch, reason):
+def test_mcp_preserves_daemon_reason_in_failed_trace(monkeypatch, reason):
     response = {"status": "rejected", "error": "denied"}
     if reason is not None:
         response["reason"] = reason
@@ -213,7 +213,7 @@ def test_round4_mcp_preserves_daemon_reason_in_failed_trace(monkeypatch, reason)
 
 
 @pytest.mark.parametrize("serial", [None, "", "pending", "any", "default-device"])
-def test_round4_helper_requires_call_serial_but_preserves_legacy(monkeypatch, capsys, serial):
+def test_helper_requires_call_serial_but_preserves_legacy(monkeypatch, capsys, serial):
     from artemis.interfaces.cli.commands import helper
 
     with patch.object(
@@ -233,7 +233,7 @@ def test_round4_helper_requires_call_serial_but_preserves_legacy(monkeypatch, ca
 @pytest.mark.parametrize(
     "entry", ["install", "status", "uninstall", "parity", "all", "all_explicit"]
 )
-def test_round4_helper_entrypoints_cannot_implicitly_act(monkeypatch, entry, capsys):
+def test_helper_entrypoints_cannot_implicitly_act(monkeypatch, entry, capsys):
     from artemis.interfaces.cli.commands import helper
 
     with (
@@ -300,9 +300,7 @@ def test_round4_helper_entrypoints_cannot_implicitly_act(monkeypatch, entry, cap
 @pytest.mark.parametrize("kind", ["active", "queued"])
 @pytest.mark.parametrize("scope", ["self", "other", None])
 @pytest.mark.parametrize("strict", [False, True])
-def test_round4_awake_claims_are_scoped_to_connected_endpoint(
-    monkeypatch, kind, scope, strict, remote
-):
+def test_awake_claims_are_scoped_to_connected_endpoint(monkeypatch, kind, scope, strict, remote):
     module = importlib.import_module("artemis.runtime.awake_service")
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
@@ -339,7 +337,7 @@ def test_round4_awake_claims_are_scoped_to_connected_endpoint(
 
 @pytest.mark.parametrize("force", [False, True])
 @pytest.mark.parametrize("key_state", ["corrupt", "healthy", "missing"])
-def test_round4_remote_key_repair_is_noop(monkeypatch, tmp_path, force, key_state):
+def test_remote_key_repair_is_noop(monkeypatch, tmp_path, force, key_state):
     monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "15037")
     private, public = tmp_path / "adbkey", tmp_path / "adbkey.pub"
     if key_state != "missing":
@@ -367,7 +365,7 @@ def test_round4_remote_key_repair_is_noop(monkeypatch, tmp_path, force, key_stat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("devices", [[], [DeviceInfo(serial="foreign", state="unauthorized")]])
-async def test_round4_remote_advice_has_no_lifecycle_actions(monkeypatch, tmp_path, devices):
+async def test_remote_advice_has_no_lifecycle_actions(monkeypatch, tmp_path, devices):
     monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "15037")
     private, public = tmp_path / "key", tmp_path / "key.pub"
     private.write_bytes(b"")
@@ -426,7 +424,7 @@ async def test_round4_remote_advice_has_no_lifecycle_actions(monkeypatch, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_round4_strict_guidance_is_actionable_without_dead_ends(monkeypatch):
+async def test_strict_guidance_is_actionable_without_dead_ends(monkeypatch):
     monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     result = probe(devices=[{"serial": "foreign", "state": "device"}])
     monkeypatch.setattr(diagnose, "_emulator_status", lambda: None)
@@ -450,7 +448,7 @@ async def test_round4_strict_guidance_is_actionable_without_dead_ends(monkeypatc
     assert "mobile_diagnose(attempt_fix=true)" not in " ".join(helper)
 
 
-def test_round4_claimed_serials_filter_uses_existing_lock_key(monkeypatch):
+def test_claimed_serials_filter_uses_existing_lock_key(monkeypatch):
     local = AdbEndpoint.local().identity
     remote = AdbEndpoint.create("127.0.0.1", 15037).identity
     owners = {
@@ -486,7 +484,7 @@ def test_round4_claimed_serials_filter_uses_existing_lock_key(monkeypatch):
         }
 
 
-def test_round4_awake_connection_and_claim_scope_share_one_snapshot(monkeypatch):
+def test_awake_connection_and_claim_scope_share_one_snapshot(monkeypatch):
     module = importlib.import_module("artemis.runtime.awake_service")
     monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     monkeypatch.setenv("ADB_PORT", "15037")
@@ -506,7 +504,7 @@ def test_round4_awake_connection_and_claim_scope_share_one_snapshot(monkeypatch)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", ["absent", "unauthorized", "ready"])
 @pytest.mark.parametrize("corrupted", [False, True])
-async def test_round4_remote_fixes_and_rendered_next_steps_are_safe(monkeypatch, state, corrupted):
+async def test_remote_fixes_and_rendered_next_steps_are_safe(monkeypatch, state, corrupted):
     from artemis.core.diagnostics.schema import SystemReadinessReport
 
     monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "15037")
@@ -557,7 +555,7 @@ async def test_round4_remote_fixes_and_rendered_next_steps_are_safe(monkeypatch,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remote", [False, True])
-async def test_round4_emulator_lock_diagnostic_advice_is_endpoint_safe(monkeypatch, remote):
+async def test_emulator_lock_diagnostic_advice_is_endpoint_safe(monkeypatch, remote):
     from artemis.core.diagnostics.emulator_manager import EmulatorManager
 
     if remote:
@@ -572,7 +570,7 @@ async def test_round4_emulator_lock_diagnostic_advice_is_endpoint_safe(monkeypat
     assert bool(re.search(r"restart.*adb", text, re.I)) is not remote
 
 
-def test_round4_mcp_docs_state_serial_policy():
+def test_mcp_docs_state_serial_policy():
     from mcp_server.tools.device_state import mobile_get_device_state
 
     for tool in [task_runner.mobile_run_task, mobile_get_device_state, diagnose.mobile_diagnose]:
@@ -581,7 +579,7 @@ def test_round4_mcp_docs_state_serial_policy():
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_round4_mcp_validation_failure_reason_and_text(monkeypatch, strict):
+def test_mcp_validation_failure_reason_and_text(monkeypatch, strict):
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     with patch.object(device_pool, "validate_explicit_serial", side_effect=RuntimeError()):
@@ -594,7 +592,7 @@ def test_round4_mcp_validation_failure_reason_and_text(monkeypatch, strict):
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_round4_device_probe_missing_target_guidance(monkeypatch, strict):
+def test_device_probe_missing_target_guidance(monkeypatch, strict):
     from artemis.core.diagnostics.device_smoke import fix_for_error
 
     if strict:
@@ -651,7 +649,7 @@ def ui_selection_engine(monkeypatch):
     return engine
 
 
-async def _round5_select_ui_device(engine, strict):
+async def _select_ui_device(engine, strict):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
     from apps.admin_console.routers import system
@@ -678,7 +676,7 @@ async def _round5_select_ui_device(engine, strict):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("entry", ["http", "enqueue", "mcp_daemon", "mcp_standalone"])
-async def test_round5_ui_selection_never_authorizes_implicit_tasks(
+async def test_ui_selection_never_authorizes_implicit_tasks(
     monkeypatch, ui_selection_engine, strict, entry
 ):
     from apps.admin_console.core.state import ServerState
@@ -686,7 +684,7 @@ async def test_round5_ui_selection_never_authorizes_implicit_tasks(
 
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
-    app = await _round5_select_ui_device(ui_selection_engine, strict)
+    app = await _select_ui_device(ui_selection_engine, strict)
     state = ServerState()
     monkeypatch.setattr(tasks, "state", state)
     monkeypatch.setattr(task_queue_service, "state", state)
@@ -771,7 +769,7 @@ async def test_round5_ui_selection_never_authorizes_implicit_tasks(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("warm_cache", [False, True])
-async def test_round5_ui_selection_does_not_supply_observer_serial(
+async def test_ui_selection_does_not_supply_observer_serial(
     monkeypatch, ui_selection_engine, strict, warm_cache
 ):
     from artemis.mcp import adb_server
@@ -779,7 +777,7 @@ async def test_round5_ui_selection_does_not_supply_observer_serial(
 
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
-    await _round5_select_ui_device(ui_selection_engine, strict)
+    await _select_ui_device(ui_selection_engine, strict)
     monkeypatch.setattr(adb_server, "_CONTROLLERS", {})
     monkeypatch.setattr(adb_server, "_GLOBAL_CONTROLLER", None)
     monkeypatch.setattr(device_state, "is_ocr_configured", lambda: False)
@@ -827,7 +825,7 @@ async def test_round5_ui_selection_does_not_supply_observer_serial(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("single_device", [False, True])
-async def test_round5_ui_selection_cannot_leak_through_diagnostic_target(
+async def test_ui_selection_cannot_leak_through_diagnostic_target(
     monkeypatch, ui_selection_engine, strict, single_device
 ):
     from artemis.core.diagnostics import readiness
@@ -836,7 +834,7 @@ async def test_round5_ui_selection_cannot_leak_through_diagnostic_target(
 
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
-    await _round5_select_ui_device(ui_selection_engine, strict)
+    await _select_ui_device(ui_selection_engine, strict)
     if single_device:
         ui_selection_engine._adb_probe._parse_adb_devices.return_value = [
             DeviceInfo(serial="ui-selected", state="device", is_locked=False)
@@ -904,7 +902,7 @@ async def test_round5_ui_selection_cannot_leak_through_diagnostic_target(
     assert ui_selection_engine._adb_probe._target_serial == "ui-selected"
 
 
-def _round6_steps(results, *, fixes=None, target=None, emulator=None):
+def _diagnostic_steps(results, *, fixes=None, target=None, emulator=None):
     return diagnose._next_steps(
         results,
         attempt_fix=True,
@@ -920,7 +918,7 @@ def _round6_steps(results, *, fixes=None, target=None, emulator=None):
 
 
 @pytest.mark.parametrize("kind", ["remote", "untargeted_helper", "applied", "failed"])
-def test_round6_fix_outcome_guidance_distinguishes_skips(monkeypatch, kind):
+def test_fix_outcome_guidance_distinguishes_skips(monkeypatch, kind):
     if kind == "remote":
         monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "15037")
     if kind == "untargeted_helper":
@@ -941,7 +939,7 @@ def test_round6_fix_outcome_guidance_distinguishes_skips(monkeypatch, kind):
         if skipped
         else "result",
     }
-    line = next(s for s in _round6_steps([], fixes=[fix]) if s.startswith("Auto-fix "))
+    line = next(s for s in _diagnostic_steps([], fixes=[fix]) if s.startswith("Auto-fix "))
     if skipped:
         assert "not attempted" in line and "Action:" in line and fix["message"] in line
         assert "applied" not in line and "did not help" not in line
@@ -952,13 +950,15 @@ def test_round6_fix_outcome_guidance_distinguishes_skips(monkeypatch, kind):
             # Unflagged local formatting remains the base contract.
             fix["skipped"] = True
             fix["skip_reason"] = "lifecycle_locked"
-            legacy = next(s for s in _round6_steps([], fixes=[fix]) if s.startswith("Auto-fix "))
+            legacy = next(
+                s for s in _diagnostic_steps([], fixes=[fix]) if s.startswith("Auto-fix ")
+            )
             assert "did not help" in legacy
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict", [False, True])
-async def test_round6_remote_local_keys_do_not_suppress_helper_fix(monkeypatch, strict):
+async def test_remote_local_keys_do_not_suppress_helper_fix(monkeypatch, strict):
     from artemis.core.diagnostics.schema import SystemReadinessReport
 
     monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "15037")
@@ -984,9 +984,7 @@ async def test_round6_remote_local_keys_do_not_suppress_helper_fix(monkeypatch, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("installed", [[], ["AVD"]])
-async def test_round6_empty_server_emulator_guidance_respects_policy(
-    monkeypatch, strict, installed
-):
+async def test_empty_server_emulator_guidance_respects_policy(monkeypatch, strict, installed):
     from artemis.core.diagnostics.schema import ProbeAction
     from artemis.runtime.serial_policy import diagnostic_target
 
@@ -1024,7 +1022,7 @@ async def test_round6_empty_server_emulator_guidance_respects_policy(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict", [False, True])
-async def test_round6_http_refusal_without_flag_has_no_policy_reason(monkeypatch, strict):
+async def test_http_refusal_without_flag_has_no_policy_reason(monkeypatch, strict):
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     with patch.object(device_pool, "validate_explicit_serial_async", return_value="absent"):
@@ -1034,7 +1032,7 @@ async def test_round6_http_refusal_without_flag_has_no_policy_reason(monkeypatch
 
 
 @pytest.mark.parametrize("mode", ["detail", "exception"])
-def test_round6_mcp_local_validation_reason_is_persisted(monkeypatch, mode):
+def test_mcp_local_validation_reason_is_persisted(monkeypatch, mode):
     monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     with (
         patch.object(
@@ -1056,7 +1054,7 @@ def test_round6_mcp_local_validation_reason_is_persisted(monkeypatch, mode):
 
 
 @pytest.mark.parametrize("serial", [None, ""])
-def test_round6_cli_policy_rejection_without_serial_cannot_run_locally(monkeypatch, serial):
+def test_cli_policy_rejection_without_serial_cannot_run_locally(monkeypatch, serial):
     from artemis.interfaces.cli.commands import run
 
     monkeypatch.setattr(run, "ensure_video_recording_available", lambda *_: None)
@@ -1082,12 +1080,12 @@ def test_round6_cli_policy_rejection_without_serial_cannot_run_locally(monkeypat
 
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("count", [1, 2])
-def test_round6_ready_guidance_requires_serial_when_policy_enabled(monkeypatch, strict, count):
+def test_ready_guidance_requires_serial_when_policy_enabled(monkeypatch, strict, count):
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     result = probe(devices=[{"serial": f"device-{n}", "state": "device"} for n in range(count)])
     result.status = ProbeStatus.PASS
-    text = " ".join(_round6_steps([result], target="device-0"))
+    text = " ".join(_diagnostic_steps([result], target="device-0"))
     assert "Environment is ready" in text
     if strict:
         assert "required" in text.lower() and "when more than one" not in text
@@ -1096,7 +1094,7 @@ def test_round6_ready_guidance_requires_serial_when_policy_enabled(monkeypatch, 
 
 
 @pytest.mark.parametrize("remote", [False, True])
-def test_round6_doctor_corrupt_key_footer_respects_endpoint(monkeypatch, remote):
+def test_doctor_corrupt_key_footer_respects_endpoint(monkeypatch, remote):
     from io import StringIO
     from rich.console import Console
     from artemis.interfaces.cli.commands import doctor
@@ -1117,7 +1115,7 @@ def test_round6_doctor_corrupt_key_footer_respects_endpoint(monkeypatch, remote)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("count", [0, 1, 2])
-async def test_round6_strict_guidance_and_extras_cover_device_counts(monkeypatch, strict, count):
+async def test_strict_guidance_and_extras_cover_device_counts(monkeypatch, strict, count):
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     result = probe(devices=[{"serial": f"device-{n}", "state": "device"} for n in range(count)])
@@ -1184,14 +1182,14 @@ async def test_round6_strict_guidance_and_extras_cover_device_counts(monkeypatch
         else:
             launch.assert_awaited_once_with("AVD")
     emulator = {"status": "booting", "avd_name": "AVD"}
-    next_steps = " ".join(_round6_steps([result], emulator=emulator))
+    next_steps = " ".join(_diagnostic_steps([result], emulator=emulator))
     if strict:
         assert "device_serial" in next_steps and "Wait about 60" not in next_steps
     elif count == 0:
         assert "Wait about 60" in next_steps
 
 
-def test_round6_mcp_documentation_qualifies_automatic_selection():
+def test_mcp_documentation_qualifies_automatic_selection():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[3]
@@ -1204,7 +1202,7 @@ def test_round6_mcp_documentation_qualifies_automatic_selection():
 
 
 @pytest.mark.parametrize("kind", ["connect", "connect_ex", "create_connection", "urlopen"])
-def test_round6_fixture_rejects_real_network(kind):
+def test_fixture_rejects_real_network(kind):
     if kind in ["connect", "connect_ex"]:
         with socket.socket() as connection:
             call = getattr(connection, kind)
@@ -1225,7 +1223,7 @@ def test_round6_fixture_rejects_real_network(kind):
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("count", [0, 1, 2])
 @pytest.mark.parametrize("existing", [False, True])
-def test_round7_init_is_base_wizard_with_only_device_step_disabled(
+def test_init_is_base_wizard_with_only_device_step_disabled(
     monkeypatch, tmp_path, capsys, strict, count, existing
 ):
     from artemis.interfaces.cli.commands import init, mcp
@@ -1309,7 +1307,7 @@ SKIP_ACTIONS = {
 @pytest.mark.parametrize("reason", [*SKIP_ACTIONS, "future_reason", None])
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("remote", [False, True])
-def test_round7_skip_action_depends_on_reason_not_environment(monkeypatch, reason, strict, remote):
+def test_skip_action_depends_on_reason_not_environment(monkeypatch, reason, strict, remote):
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     if remote:
@@ -1317,7 +1315,7 @@ def test_round7_skip_action_depends_on_reason_not_environment(monkeypatch, reaso
     fix = {"fix": "test_fix", "skipped": True, "success": False, "message": "specific prerequisite"}
     if reason is not None:
         fix["skip_reason"] = reason
-    steps = _round6_steps([], fixes=[fix])
+    steps = _diagnostic_steps([], fixes=[fix])
     text = next(s for s in steps if s.startswith("Auto-fix "))
     legacy = (
         not strict
@@ -1339,7 +1337,7 @@ def test_round7_skip_action_depends_on_reason_not_environment(monkeypatch, reaso
 
 
 @pytest.mark.parametrize("reason", [*SKIP_ACTIONS, "future_reason", None])
-def test_round7_public_fix_preserves_machine_skip_reason(reason):
+def test_public_fix_preserves_machine_skip_reason(reason):
     result = {"success": False, "skipped": True, "message": "why"}
     if reason is not None:
         result["skip_reason"] = reason
@@ -1352,7 +1350,7 @@ def test_round7_public_fix_preserves_machine_skip_reason(reason):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", list(SKIP_ACTIONS))
-async def test_round7_skip_producers_emit_reason(monkeypatch, reason):
+async def test_skip_producers_emit_reason(monkeypatch, reason):
     from artemis.core.diagnostics.schema import SystemReadinessReport
 
     monkeypatch.setattr(diagnose, "_hierarchy_backend", lambda: "helper")
@@ -1403,7 +1401,7 @@ async def test_round7_skip_producers_emit_reason(monkeypatch, reason):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["heal", "restart"])
-async def test_round7_remote_lifecycle_reason_reaches_public_fix(monkeypatch, operation):
+async def test_remote_lifecycle_reason_reaches_public_fix(monkeypatch, operation):
     monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "15037")
     with patch("subprocess.run") as run:
         result = (
@@ -1414,13 +1412,13 @@ async def test_round7_remote_lifecycle_reason_reaches_public_fix(monkeypatch, op
     run.assert_not_called()
     public = diagnose._public_fix_result(operation, result)
     assert public["skipped"] and public["skip_reason"] == "remote_lifecycle"
-    text = " ".join(_round6_steps([], fixes=[public]))
+    text = " ".join(_diagnostic_steps([], fixes=[public]))
     assert "not attempted" in text and "owner" in text
 
 
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("remote", [False, True])
-def test_round7_timeout_guidance_never_controls_emulator_in_strict(monkeypatch, strict, remote):
+def test_timeout_guidance_never_controls_emulator_in_strict(monkeypatch, strict, remote):
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     if remote:
@@ -1437,14 +1435,14 @@ def test_round7_timeout_guidance_never_controls_emulator_in_strict(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_round7_strict_launch_refusal_keeps_required_marker(monkeypatch):
+async def test_strict_launch_refusal_keeps_required_marker(monkeypatch):
     monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     monkeypatch.setattr(diagnose, "_emulator_status", lambda: None)
     _, steps = await diagnose._handle_launch_avd("AVD", probe())
     assert steps[0].startswith("[REQUIRED]")
 
 
-def test_round7_launch_documentation_matches_policy():
+def test_launch_documentation_matches_policy():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[3]
@@ -1465,7 +1463,7 @@ def test_round7_launch_documentation_matches_policy():
 
 
 @pytest.mark.asyncio
-async def test_round7_doctor_remote_fix_keeps_owner_reason(monkeypatch):
+async def test_doctor_remote_fix_keeps_owner_reason(monkeypatch):
     from io import StringIO
     from rich.console import Console
     from artemis.interfaces.cli.commands import doctor
@@ -1486,7 +1484,7 @@ async def test_round7_doctor_remote_fix_keeps_owner_reason(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("target", [None, "wanted"])
-async def test_round8_extras_timeout_retains_lifecycle_lock_action(monkeypatch, strict, target):
+async def test_extras_timeout_retains_lifecycle_lock_action(monkeypatch, strict, target):
     from artemis.core.diagnostics.schema import SystemReadinessReport
 
     if strict:
@@ -1536,7 +1534,7 @@ async def test_round8_extras_timeout_retains_lifecycle_lock_action(monkeypatch, 
 
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("state", ["missing", "outdated", "disabled", "unreachable"])
-def test_round9_busy_helper_guidance_waits_before_install(monkeypatch, strict, state):
+def test_busy_helper_guidance_waits_before_install(monkeypatch, strict, state):
     if strict:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
     status = {
@@ -1584,7 +1582,7 @@ def test_round9_busy_helper_guidance_waits_before_install(monkeypatch, strict, s
 
 
 @pytest.mark.parametrize("serial", [None, "", "pending", "env_pending"])
-def test_round9_cli_missing_serial_is_clean_policy_exit(monkeypatch, serial):
+def test_cli_missing_serial_is_clean_policy_exit(monkeypatch, serial):
     from typer.testing import CliRunner
     from artemis.interfaces.cli.commands import run
 

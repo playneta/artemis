@@ -674,7 +674,7 @@ async def test_remote_unauthorized_probe_never_suggests_server_restart(
 
 
 @pytest.mark.parametrize("environment", REMOTE)
-def test_round2_endpoint_settings_priority_and_lifecycle_policy(monkeypatch, environment):
+def test_endpoint_settings_priority_and_lifecycle_policy(monkeypatch, environment):
     from artemis.runtime.adb_endpoint import (
         current_adb_endpoint,
         local_adb_server_control_allowed,
@@ -692,7 +692,7 @@ def test_round2_endpoint_settings_priority_and_lifecycle_policy(monkeypatch, env
 
 @pytest.mark.parametrize("flag", [None, "1"])
 @pytest.mark.parametrize("configured_port", [5037, 5040])
-def test_round2_android_port_does_not_override_settings_port(monkeypatch, flag, configured_port):
+def test_android_port_does_not_override_settings_port(monkeypatch, flag, configured_port):
     from artemis.runtime.adb_endpoint import current_adb_endpoint
 
     if flag is not None:
@@ -702,7 +702,7 @@ def test_round2_android_port_does_not_override_settings_port(monkeypatch, flag, 
     assert current_adb_endpoint().port == configured_port
 
 
-def test_round2_endpoint_callers_preserve_legacy_precedence(monkeypatch):
+def test_endpoint_callers_preserve_legacy_precedence(monkeypatch):
     from artemis.core.diagnostics.adb_server_connection import AdbServerConnectionManager
     from artemis.runtime.adb_endpoint import adb_command, local_adb_server_control_allowed
 
@@ -736,7 +736,7 @@ def test_round2_endpoint_callers_preserve_legacy_precedence(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("flag", [None, "0", "false"])
-async def test_round2_http_submission_value_error_is_unchanged_without_flag(monkeypatch, flag):
+async def test_http_submission_value_error_is_unchanged_without_flag(monkeypatch, flag):
     if flag is not None:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", flag)
     failure = ValueError("original readiness failure")
@@ -752,7 +752,7 @@ async def test_round2_http_submission_value_error_is_unchanged_without_flag(monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("flag", [None, "0", "false"])
-async def test_round2_http_does_not_mutate_request_without_flag(monkeypatch, flag):
+async def test_http_does_not_mutate_request_without_flag(monkeypatch, flag):
     if flag is not None:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", flag)
     request = RunRequest(goal="Goal")
@@ -767,7 +767,7 @@ async def test_round2_http_does_not_mutate_request_without_flag(monkeypatch, fla
 
 
 @pytest.mark.parametrize("flag", [None, "0", "false"])
-def test_round2_diagnostic_context_is_untouched_without_flag(monkeypatch, flag):
+def test_diagnostic_context_is_untouched_without_flag(monkeypatch, flag):
     from artemis.runtime.serial_policy import diagnostic_serial, diagnostic_target
 
     if flag is not None:
@@ -782,7 +782,7 @@ def test_round2_diagnostic_context_is_untouched_without_flag(monkeypatch, flag):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("flag", [None, "0", "false"])
-async def test_round2_sdk_checks_adb_before_reading_device_config_without_flag(monkeypatch, flag):
+async def test_sdk_checks_adb_before_reading_device_config_without_flag(monkeypatch, flag):
     from third_party.mobile_use.sdk.agent import AgentBase, ExecutableNotFoundError
 
     if flag is not None:
@@ -794,7 +794,7 @@ async def test_round2_sdk_checks_adb_before_reading_device_config_without_flag(m
 
 
 @pytest.mark.asyncio
-async def test_round2_restart_preserves_invalid_endpoint_error(monkeypatch):
+async def test_restart_preserves_invalid_endpoint_error(monkeypatch):
     from artemis.core.diagnostics.adb_server_connection import adb_server_connection
 
     failure = ValueError("invalid configured endpoint")
@@ -809,7 +809,7 @@ async def test_round2_restart_preserves_invalid_endpoint_error(monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["connect", "connect_ex", "create_connection", "urlopen"])
-def test_round6_fixture_rejects_real_network(kind):
+def test_fixture_rejects_real_network(kind):
     if kind in ["connect", "connect_ex"]:
         with socket.socket() as connection:
             call = getattr(connection, kind)
