@@ -28,6 +28,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from artemis.runtime.adb_endpoint import local_adb_server_control_allowed
 from artemis.platform import OSType, platform
 from artemis.toolchain import toolchain
 from third_party.mobile_use.utils.logger import get_logger
@@ -263,7 +264,11 @@ class EmulatorManager:
                     logs_str = "\n".join(list(self._log_buffer)[-10:])
                     error_msg = f"Emulator process exited immediately with code {poll_res}."
                     if "already running" in logs_str.lower() or "lock" in logs_str.lower():
-                        error_msg = f"AVD '{avd_name}' is locked by another running emulator instance. Try stopping existing instances or restart ADB."
+                        error_msg = (
+                            f"AVD '{avd_name}' is locked by another running emulator instance. Try stopping existing instances or restart ADB."
+                            if local_adb_server_control_allowed()
+                            else f"AVD '{avd_name}' is locked; contact the shared device owner."
+                        )
                     elif "panic" in logs_str.lower():
                         error_msg = f"Emulator panic: {logs_str}"
 

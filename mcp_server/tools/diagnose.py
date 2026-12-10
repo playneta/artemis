@@ -34,6 +34,13 @@ from typing import Any
 
 from mcp_server.base import mcp
 from mcp_server.utils import env_utils
+from artemis.runtime.serial_policy import (
+    REQUIRE_SERIAL_MESSAGE,
+    diagnostic_target,
+    require_device_serial,
+    require_serial_enabled,
+)
+from artemis.runtime.adb_endpoint import local_adb_server_control_allowed
 from artemis.core.diagnostics import readiness_engine
 from artemis.core.diagnostics.device_smoke import smoke_test_device
 from artemis.core.diagnostics.readiness import (
@@ -187,6 +194,8 @@ def _launch_in_progress(emulator: dict[str, Any] | None) -> bool:
 
 
 def _launch_guidance(avd: str) -> str:
+    if require_serial_enabled():
+        return "  Guidance: the shared server owner manages emulators; pass device_serial to inspect an existing device."
     return f'  Guidance: Call mobile_diagnose(launch_avd="{avd}") to start it in the background.'
 
 
@@ -198,6 +207,12 @@ def _render_action_lines(action: Any, *, installed_avds: list[str]) -> list[str]
     because it would block the assistant's shell forever.
     """
     payload = action.payload.strip()
+    if not local_adb_server_control_allowed() and re.search(
+        r"kill-server|start-server|restart.*\badb\b|auto[- ]?heal",
+        action.label + " " + payload,
+        re.I,
+    ):
+        return []
     if action.action_type == "link":
         return [f"  Docs: {payload}"]
     if action.action_type != "command":
@@ -213,7 +228,7 @@ def _render_action_lines(action: Any, *, installed_avds: list[str]) -> list[str]
             lines.append(f"  Run: {command}")
             continue
         avd = match.group(1)
-        if avd in installed_avds:
+        if require_serial_enabled() or avd in installed_avds:
             lines.append(_launch_guidance(avd))
         else:
             lines.append(
@@ -323,6 +338,10 @@ async def _handle_launch_avd(
     name: str, adb_result: ProbeResult | None
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Validate the AVD name and start it once; returns (emulator state, next_steps lines)."""
+    if require_serial_enabled():
+        return _emulator_status(), [
+            "[REQUIRED] The shared server owner manages emulators; pass device_serial for an existing device instead of launch_avd."
+        ]
     installed = list((adb_result.metadata.get("installed_avds") if adb_result else None) or [])
     current = _emulator_status()
 
@@ -475,6 +494,8 @@ async def _device_smoke_test(device_serial: str | None) -> dict[str, Any]:
 async def _run_device_probe(
     adb_result: ProbeResult | None, requested_device: str | None
 ) -> dict[str, Any]:
+    if require_serial_enabled() and not requested_device:
+        return {**_probe_unavailable(None, REQUIRE_SERIAL_MESSAGE), "skipped": True}
     devices = (adb_result.metadata.get("devices") if adb_result else None) or []
     ready = [str(d.get("serial")) for d in devices if d.get("state") == "device"]
     if requested_device and requested_device not in ready:
@@ -518,6 +539,8 @@ def _hierarchy_backend() -> str:
 
 def _helper_target(adb_result: ProbeResult | None, requested_device: str | None) -> str | None:
     """The one ready device whose helper state is worth reporting, or None."""
+    if require_serial_enabled() and not requested_device:
+        return None
     devices = (adb_result.metadata.get("devices") if adb_result else None) or []
     ready = [str(d.get("serial")) for d in devices if d.get("state") == "device"]
     if requested_device:
@@ -546,6 +569,14 @@ def _helper_fix(
 ) -> dict[str, Any] | None:
     """Install / upgrade / enable the helper on the idle target device (attempt_fix only)."""
     serial = _helper_target(adb_result, requested_device)
+    if require_serial_enabled() and not requested_device:
+        return {
+            "fix": "accessibility_helper",
+            "success": False,
+            "skipped": True,
+            "skip_reason": "serial_required",
+            "message": REQUIRE_SERIAL_MESSAGE,
+        }
     if serial is None or _hierarchy_backend() == "uiautomator":
         return None
     status = _helper_status(serial)
@@ -556,6 +587,7 @@ def _helper_fix(
             "fix": "install_accessibility_helper",
             "success": False,
             "skipped": True,
+            "skip_reason": "helper_apk_missing",
             "message": "Skipped: the bundled ArtemisAccessibilityHelper.apk is missing from the checkout.",
         }
     wanted = _normalize_serial(serial)
@@ -564,6 +596,7 @@ def _helper_fix(
             "fix": "install_accessibility_helper",
             "success": False,
             "skipped": True,
+            "skip_reason": "device_busy",
             "message": f"Skipped: a task is running on {serial}; install it after the task finishes.",
         }
     try:
@@ -589,7 +622,9 @@ def _helper_fix(
     }
 
 
-def _helper_steps(status: dict[str, Any] | None, *, attempt_fix: bool) -> list[str]:
+def _helper_steps(
+    status: dict[str, Any] | None, *, attempt_fix: bool, after_task: bool = False
+) -> list[str]:
     if not status:
         return []
     serial = status.get("serial") or "the device"
@@ -623,6 +658,7 @@ def _helper_steps(status: dict[str, Any] | None, *, attempt_fix: bool) -> list[s
         else "tasks fall back to UIAutomator2 (slower dumps, conflicts with Appium/Mobly)"
     )
     steps = [f"[{tag}] Accessibility helper on {serial} {problem}; {consequence}."]
+    command_prefix = "  Guidance: after the task finishes, run " if after_task else "  Run: "
     if not status.get("bundled_apk_present"):
         steps.append(
             "  Guidance: the bundled APK is missing; build it with "
@@ -634,14 +670,16 @@ def _helper_steps(status: dict[str, Any] | None, *, attempt_fix: bool) -> list[s
             "  Guidance: unlock the phone; if the helper still does not answer, reinstall it with "
             "the command below (add --force)."
         )
-        steps.append(f"  Run: uv run artemis helper install --serial {serial} --force")
+        steps.append(f"{command_prefix}uv run artemis helper install --serial {serial} --force")
         return steps
     if not attempt_fix:
         steps.append(
-            "  Guidance: call mobile_diagnose(attempt_fix=true) to install and enable it "
+            f'  Guidance: call mobile_diagnose(device_serial="{serial}", attempt_fix=true) to install and enable it, or run the command below.'
+            if require_serial_enabled()
+            else "  Guidance: call mobile_diagnose(attempt_fix=true) to install and enable it "
             "without touching the phone, or run the command below."
         )
-    steps.append(f"  Run: uv run artemis helper install --serial {serial}")
+    steps.append(f"{command_prefix}uv run artemis helper install --serial {serial}")
     if problem.startswith("is installed but"):
         # Enabling from adb was already attempted once by whoever installed it;
         # on ROMs that reject it only a person can flip the switch.
@@ -690,12 +728,26 @@ def _device_steps(
             "(state is not 'device'). Ask the user to accept the USB debugging prompt on it."
         )
 
-    target = requested_device or (str(ready[0].get("serial")) if len(ready) == 1 else None)
+    if require_serial_enabled() and not requested_device:
+        steps.append(
+            "[REQUIRED] Pass device_serial to mobile_diagnose for device checks and to mobile_run_task for execution."
+        )
+    target = requested_device or (
+        str(ready[0].get("serial")) if len(ready) == 1 and not require_serial_enabled() else None
+    )
     busy = _busy_step(tasks, target)
     if busy:
         steps.append(busy)
 
-    if not ready and not in_progress and not launch_requested and installed_avds:
+    if require_serial_enabled() and not ready:
+        steps.append("The shared server owner manages emulators; ask its owner for a ready serial.")
+    if (
+        not require_serial_enabled()
+        and not ready
+        and not in_progress
+        and not launch_requested
+        and installed_avds
+    ):
         steps.append(
             f'No device is ready. Call mobile_diagnose(launch_avd="{installed_avds[0]}") to boot '
             f"an installed emulator in the background (installed: {', '.join(installed_avds)}), "
@@ -707,7 +759,8 @@ def _device_steps(
             "device_serial. Ready: " + ", ".join(str(d.get("serial")) for d in ready) + "."
         )
     if (
-        not attempt_fix
+        local_adb_server_control_allowed()
+        and not attempt_fix
         and not in_progress
         and not launch_requested
         and (keys.get("is_corrupted") or not ready)
@@ -717,6 +770,18 @@ def _device_steps(
             "restart the ADB server before asking the user to do anything manually."
         )
     return steps
+
+
+# Actions depend only on a producer's machine reason, never on caller environment.
+_SKIP_ACTIONS = {
+    "remote_lifecycle": "Contact the shared ADB server owner to check connectivity and lifecycle.",
+    "serial_required": "Pass device_serial to mobile_diagnose for device checks.",
+    "helper_apk_missing": "Build the bundled helper APK, then retry helper installation on the requested device.",
+    "device_busy": "Wait for the task on the requested device to finish, then retry helper installation.",
+    "lifecycle_locked": "Wait for active device tasks to finish before retrying local ADB recovery.",
+}
+# These skipped outcomes already used the legacy formatter on local ad4a547.
+_LEGACY_LOCAL_SKIPS = {"helper_apk_missing", "device_busy", "lifecycle_locked"}
 
 
 def _next_steps(
@@ -750,7 +815,12 @@ def _next_steps(
             if result.id == "gemini_api_key" and result.status is ProbeStatus.FAIL:
                 steps.extend(_credential_steps(env_file))
                 needs_restart = True
-            elif result.id == "android_adb" and in_progress and emulator is not None:
+            elif (
+                result.id == "android_adb"
+                and in_progress
+                and emulator is not None
+                and not require_serial_enabled()
+            ):
                 devices = result.metadata.get("devices") or []
                 if not any(d.get("state") == "device" for d in devices):
                     steps.append(
@@ -785,15 +855,48 @@ def _next_steps(
     )
     steps.extend(launch_steps)
     steps.extend(_device_probe_steps(device_probe))
-    steps.extend(_helper_steps(accessibility_helper, attempt_fix=attempt_fix))
+    helper_busy = any(
+        fix.get("skipped") and fix.get("skip_reason") == "device_busy" for fix in fixes_applied
+    )
+    helper_steps = _helper_steps(
+        accessibility_helper, attempt_fix=attempt_fix, after_task=helper_busy
+    )
+    if not helper_busy:
+        steps.extend(helper_steps)
 
+    keep_legacy_fix_footer = False
     for fix in fixes_applied:
-        outcome = "applied" if fix.get("success") else "did not help"
-        steps.append(f"Auto-fix {fix['fix']} {outcome}: {fix.get('message', '')}".rstrip())
+        reason = fix.get("skip_reason")
+        legacy_skip = (
+            not require_serial_enabled()
+            and local_adb_server_control_allowed()
+            and reason in _LEGACY_LOCAL_SKIPS
+        )
+        keep_legacy_fix_footer = keep_legacy_fix_footer or legacy_skip
+        if fix.get("skipped") and not legacy_skip:
+            name = "adb_connection" if reason == "remote_lifecycle" else fix["fix"]
+            line = f"Auto-fix {name} not attempted: {fix.get('message', '')}".rstrip()
+            action = _SKIP_ACTIONS.get(reason)
+            steps.append(f"{line} Action: {action}" if action else line)
+        else:
+            if not local_adb_server_control_allowed() and fix.get("fix") in {
+                "heal_adb_keys",
+                "restart_adb_server",
+            }:
+                continue
+            outcome = "applied" if fix.get("success") else "did not help"
+            steps.append(f"Auto-fix {fix['fix']} {outcome}: {fix.get('message', '')}".rstrip())
+            if helper_steps and helper_busy and legacy_skip and reason == "device_busy":
+                steps.append(_SKIP_ACTIONS["device_busy"])
+
+    if helper_busy:
+        steps.extend(helper_steps)
 
     if not steps:
         steps.append(
-            "Environment is ready. Use mobile_run_task to delegate a task; pass device_serial "
+            "Environment is ready. Use mobile_run_task to delegate a task; device_serial is required with ARTEMIS_REQUIRE_SERIAL."
+            if require_serial_enabled()
+            else "Environment is ready. Use mobile_run_task to delegate a task; pass device_serial "
             "when more than one device is attached."
         )
         return steps
@@ -803,7 +906,11 @@ def _next_steps(
             "After changing the env file, config, or MCP server config: restart the MCP server "
             "(reload MCP servers in the IDE), then call mobile_diagnose again."
         )
-    else:
+    elif (
+        not fixes_applied
+        or any(not fix.get("skipped") for fix in fixes_applied)
+        or keep_legacy_fix_footer
+    ):
         steps.append("After each fix, call mobile_diagnose again until verdict is 'ready'.")
     return steps
 
@@ -884,6 +991,7 @@ def _public_fix_result(name: str, result: dict[str, Any]) -> dict[str, Any]:
         "success": bool(result.get("success")),
         "message": str(result.get("message") or ""),
         "skipped": bool(result.get("skipped")),
+        **({"skip_reason": result["skip_reason"]} if result.get("skip_reason") else {}),
     }
 
 
@@ -921,7 +1029,21 @@ async def _apply_safe_fixes(
     if adb is None or not adb.metadata.get("installed"):
         return applied
 
-    if adb_keys_corrupted(report.probes):
+    devices = adb.metadata.get("devices") or []
+    if not local_adb_server_control_allowed() and not any(
+        d.get("state") == "device" for d in devices
+    ):
+        applied.append(
+            {
+                "fix": "adb_connection",
+                "success": True,
+                "skipped": True,
+                "skip_reason": "remote_lifecycle",
+                "message": "Remote ADB lifecycle is managed by its owner; no ready device is attached.",
+            }
+        )
+        return applied
+    if local_adb_server_control_allowed() and adb_keys_corrupted(report.probes):
         result = await readiness_engine.heal_adb_keys()
         applied.append(_public_fix_result("heal_adb_keys", result))
         return applied  # healing already restarted the ADB server
@@ -940,6 +1062,7 @@ async def _apply_safe_fixes(
                 "fix": "restart_adb_server",
                 "success": False,
                 "skipped": True,
+                "skip_reason": "lifecycle_locked",
                 "message": "Skipped: an Artemis task currently holds a device lock.",
             }
         )
@@ -1064,7 +1187,12 @@ def _summary(
     return line
 
 
-def _timeout_response(fixes_applied: list[dict[str, Any]]) -> dict[str, Any]:
+def _timeout_response(
+    fixes_applied: list[dict[str, Any]], requested_device: str | None = None
+) -> dict[str, Any]:
+    lifecycle_locked = require_serial_enabled() and any(
+        fix.get("skipped") and fix.get("skip_reason") == "lifecycle_locked" for fix in fixes_applied
+    )
     return {
         "verdict": "blocked",
         "summary": (
@@ -1072,10 +1200,23 @@ def _timeout_response(fixes_applied: list[dict[str, Any]]) -> dict[str, Any]:
             "server, the device, or the toolchain scan is hung."
         ),
         "next_steps": [
-            "Run: adb kill-server",
-            "Run: adb start-server",
-            "Then call mobile_diagnose again. If it hangs again, ask the user to unplug and "
-            "replug the device or restart the emulator.",
+            _SKIP_ACTIONS["lifecycle_locked"],
+            *(["[REQUIRED] " + _SKIP_ACTIONS["serial_required"]] if not requested_device else []),
+            "Then call mobile_diagnose again.",
+        ]
+        if lifecycle_locked
+        else [
+            *(
+                ["Run: adb kill-server", "Run: adb start-server"]
+                if local_adb_server_control_allowed()
+                else ["Check the shared ADB server connection with its owner."]
+            ),
+            (
+                "Then call mobile_diagnose again. If it hangs again, ask the user to unplug and "
+                "replug the device or restart the emulator."
+                if local_adb_server_control_allowed() and not require_serial_enabled()
+                else "[REQUIRED] Pass device_serial when checking the device; the shared server owner manages emulators."
+            ),
         ],
         "checks": [],
         "host": {},
@@ -1143,7 +1284,8 @@ async def mobile_diagnose(
         [{provider, label, valid, message}] per configured key.
       - `device_probe`: null unless probe_device; else {ok, serial,
         elapsed_seconds, screenshot_bytes, element_count, error, fix}.
-      - `fixes_applied`: what `attempt_fix` did ({fix, success, skipped, message}).
+      - `fixes_applied`: what `attempt_fix` did ({fix, success, skipped, message,
+        optional skip_reason}); skipped fixes carry a machine reason for next_steps.
       - `logs`: paths to the MCP server logs and the daemon log, recent
         error lines, and the most recent failed task with its error, log
         paths and `recent_errors` (tail of its stderr log).
@@ -1151,16 +1293,21 @@ async def mobile_diagnose(
     Args:
         attempt_fix: When true, applies the safe self-heals the ARTEMIS
           console offers: remove device locks left by dead processes,
-          regenerate corrupted ADB RSA keys, restart the ADB server (only
+          regenerate corrupted ADB RSA keys (only on the local default endpoint),
+          restart the ADB server (only for the local default endpoint,
           when no device is ready and no task holds a device), and install,
           upgrade or enable the Artemis accessibility helper APK on the idle
-          target device when it is missing, outdated or disabled. Then
-          re-runs the checks. Nothing else is changed.
-        device_serial: Optional serial the user wants to use; the report
+          target device when it is missing, outdated or disabled.
+          Under ARTEMIS_REQUIRE_SERIAL, device_serial is required for helper actions.
+          Then re-runs the checks. Nothing else is changed.
+        device_serial: Required for device checks with ARTEMIS_REQUIRE_SERIAL;
+          omitted in that mode means host checks only, with blocked readiness.
+          Otherwise optional serial the user wants to use; the report
           then states explicitly whether that device is attached, authorized
           and idle.
-        launch_avd: Name of an installed Android Virtual Device to boot in
-          the background (pick it from the `next_steps` guidance or the
+        launch_avd: Rejected with ARTEMIS_REQUIRE_SERIAL; the shared server owner
+          manages emulators. Otherwise, name of an installed Android Virtual Device
+          to boot in the background (pick it from the `next_steps` guidance or the
           android_adb facts `installed_avds`). Returns immediately; boot
           takes 1-3 minutes, so call mobile_diagnose again (without
           launch_avd) after about 60 seconds and watch `emulator.status`.
@@ -1178,72 +1325,82 @@ async def mobile_diagnose(
           the device, or the screen stays black. A failed probe makes the
           verdict "blocked" and lists the fix.
     """
-    fixes_applied: list[dict[str, Any]] = []
-    requested_device = device_serial.strip() if device_serial and device_serial.strip() else None
-    avd_name = launch_avd.strip() if launch_avd and launch_avd.strip() else None
-    try:
-        report, host = await asyncio.wait_for(
-            collect_readiness(), timeout=DIAGNOSIS_TIMEOUT_SECONDS
+    if require_serial_enabled():
+        try:
+            device_serial = require_device_serial(device_serial)
+        except ValueError:
+            device_serial = None
+    with diagnostic_target(device_serial):
+        fixes_applied: list[dict[str, Any]] = []
+        requested_device = (
+            device_serial.strip() if device_serial and device_serial.strip() else None
         )
-        if attempt_fix:
-            fixes_applied = await asyncio.wait_for(
-                _apply_safe_fixes(report, requested_device), timeout=DIAGNOSIS_TIMEOUT_SECONDS
+        avd_name = launch_avd.strip() if launch_avd and launch_avd.strip() else None
+        try:
+            report, host = await asyncio.wait_for(
+                collect_readiness(), timeout=DIAGNOSIS_TIMEOUT_SECONDS
             )
-            if _probes_changed(fixes_applied):
-                report, host = await asyncio.wait_for(
-                    collect_readiness(), timeout=DIAGNOSIS_TIMEOUT_SECONDS
+            if attempt_fix:
+                fixes_applied = await asyncio.wait_for(
+                    _apply_safe_fixes(report, requested_device), timeout=DIAGNOSIS_TIMEOUT_SECONDS
                 )
-        results = [*report.probes, host]
-        extras = await asyncio.wait_for(
-            _run_extras(
-                results,
-                requested_device=requested_device,
-                launch_avd=avd_name,
-                verify_credentials=verify_credentials,
-                probe_device=probe_device,
-            ),
-            timeout=DIAGNOSIS_TIMEOUT_SECONDS,
-        )
-    except TimeoutError:
-        return _timeout_response(fixes_applied)
+                if _probes_changed(fixes_applied):
+                    report, host = await asyncio.wait_for(
+                        collect_readiness(), timeout=DIAGNOSIS_TIMEOUT_SECONDS
+                    )
+            results = [*report.probes, host]
+            extras = await asyncio.wait_for(
+                _run_extras(
+                    results,
+                    requested_device=requested_device,
+                    launch_avd=avd_name,
+                    verify_credentials=verify_credentials,
+                    probe_device=probe_device,
+                ),
+                timeout=DIAGNOSIS_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            return _timeout_response(fixes_applied, requested_device=requested_device)
 
-    credentials: list[dict[str, Any]] | None = extras["credentials"]
-    device_probe: dict[str, Any] | None = extras["device_probe"]
-    accessibility_helper: dict[str, Any] | None = extras.get("accessibility_helper")
-    verdict = _verdict(
-        results,
-        requested_device=requested_device,
-        credentials=credentials,
-        device_probe=device_probe,
-        accessibility_helper=accessibility_helper,
-    )
-    device = _compact_device(report)
-    if device is not None and accessibility_helper is not None:
-        device["accessibility_helper"] = accessibility_helper
-    env_file = host.metadata.get("env_file")
-    return {
-        "verdict": verdict,
-        "summary": _summary(results, verdict, credentials=credentials, device_probe=device_probe),
-        "next_steps": _next_steps(
+        credentials: list[dict[str, Any]] | None = extras["credentials"]
+        device_probe: dict[str, Any] | None = extras["device_probe"]
+        accessibility_helper: dict[str, Any] | None = extras.get("accessibility_helper")
+        verdict = _verdict(
             results,
-            attempt_fix=attempt_fix,
-            fixes_applied=fixes_applied,
             requested_device=requested_device,
-            env_file=env_file,
-            emulator=extras["emulator"],
-            launch_steps=extras["launch_steps"],
             credentials=credentials,
-            tasks=extras["tasks"],
             device_probe=device_probe,
             accessibility_helper=accessibility_helper,
-        ),
-        "checks": [_render_check(r) for r in sort_by_fix_order(results)],
-        "host": _compact_host(host.metadata),
-        "device": device,
-        "emulator": extras["emulator"],
-        "tasks": extras["tasks"],
-        "credentials": credentials,
-        "device_probe": device_probe,
-        "fixes_applied": fixes_applied,
-        "logs": _collect_logs(host.metadata),
-    }
+        )
+        device = _compact_device(report)
+        if device is not None and accessibility_helper is not None:
+            device["accessibility_helper"] = accessibility_helper
+        env_file = host.metadata.get("env_file")
+        return {
+            "verdict": verdict,
+            "summary": _summary(
+                results, verdict, credentials=credentials, device_probe=device_probe
+            ),
+            "next_steps": _next_steps(
+                results,
+                attempt_fix=attempt_fix,
+                fixes_applied=fixes_applied,
+                requested_device=requested_device,
+                env_file=env_file,
+                emulator=extras["emulator"],
+                launch_steps=extras["launch_steps"],
+                credentials=credentials,
+                tasks=extras["tasks"],
+                device_probe=device_probe,
+                accessibility_helper=accessibility_helper,
+            ),
+            "checks": [_render_check(r) for r in sort_by_fix_order(results)],
+            "host": _compact_host(host.metadata),
+            "device": device,
+            "emulator": extras["emulator"],
+            "tasks": extras["tasks"],
+            "credentials": credentials,
+            "device_probe": device_probe,
+            "fixes_applied": fixes_applied,
+            "logs": _collect_logs(host.metadata),
+        }

@@ -20,6 +20,8 @@ import subprocess
 import time
 from typing import Any
 
+from artemis.runtime.serial_policy import REQUIRE_SERIAL_MESSAGE, require_serial_enabled
+from artemis.runtime.adb_endpoint import local_adb_server_control_allowed
 from artemis.core.diagnostics.adb_server_connection import adb_server_connection
 from artemis.core.diagnostics.probes.adb_probe import AdbDeviceProbe
 from artemis.core.diagnostics.probes.base import BaseProbe
@@ -143,7 +145,7 @@ class ReadinessEngine:
         submission gate remains independent and always performs its own bounded
         device check.
         """
-        cacheable = categories is None
+        cacheable = categories is None and not require_serial_enabled()
         request_started = time.monotonic()
         if cacheable and not force_refresh:
             cached = self._cached_report(self._REPORT_CACHE_TTL_SECONDS)
@@ -255,7 +257,11 @@ class ReadinessEngine:
                 description=(
                     f"The '{probe.probe_id}' check did not finish within"
                     f" {ReadinessEngine.PROBE_TIMEOUT_SECONDS:.0f}s. A hung ADB server is the"
-                    " usual cause: restart it and run the diagnosis again."
+                    + (
+                        " usual cause: restart it and run the diagnosis again."
+                        if local_adb_server_control_allowed()
+                        else " possible cause; check connectivity with the shared server owner."
+                    )
                 ),
                 actions=[
                     ProbeAction(
@@ -263,7 +269,9 @@ class ReadinessEngine:
                         label="Restart ADB",
                         payload="adb kill-server && adb start-server",
                     ),
-                ],
+                ]
+                if local_adb_server_control_allowed()
+                else [],
                 metadata={
                     "exception_type": "TimeoutError",
                     "timeout_seconds": ReadinessEngine.PROBE_TIMEOUT_SECONDS,
@@ -291,7 +299,8 @@ class ReadinessEngine:
         """Auto-heal corrupted or 0-byte ADB authentication keys."""
         from artemis.core.diagnostics.adb_keys import heal_adb_keys
 
-        logger.info("[ReadinessEngine] Auto-healing ADB authentication keys...")
+        if local_adb_server_control_allowed():
+            logger.info("[ReadinessEngine] Auto-healing ADB authentication keys...")
         return await asyncio.to_thread(heal_adb_keys, None, force)
 
     async def restart_adb_server(self) -> dict[str, Any]:
@@ -299,10 +308,11 @@ class ReadinessEngine:
         from artemis.core.diagnostics.adb_keys import heal_adb_keys, inspect_adb_keys
 
         endpoint = adb_server_connection.current_endpoint()
-        if not endpoint.is_local_default:
+        if not endpoint.is_local_default or not local_adb_server_control_allowed():
             return {
                 "success": True,
                 "skipped": True,
+                "skip_reason": "remote_lifecycle",
                 "message": (
                     "Remote ADB is active. Artemis refreshed device discovery without stopping "
                     "the active ADB server endpoint."
@@ -357,6 +367,12 @@ class ReadinessEngine:
 
     async def launch_emulator(self, avd_name: str) -> dict[str, Any]:
         """Launch an Android emulator by AVD name in the background and track its lifecycle."""
+        if require_serial_enabled():
+            return {
+                "status": "failed",
+                "skipped": True,
+                "error": REQUIRE_SERIAL_MESSAGE + "; automatic emulator discovery is disabled.",
+            }
         if not adb_server_connection.current_endpoint().is_local_default:
             return {
                 "avd_name": avd_name,
@@ -384,6 +400,13 @@ class ReadinessEngine:
 
     async def stop_emulator(self) -> dict[str, Any]:
         """Stop current running emulator."""
+        if require_serial_enabled():
+            return {
+                "status": "failed",
+                "skipped": True,
+                "error": REQUIRE_SERIAL_MESSAGE
+                + "; stopping an implicitly discovered emulator is disabled.",
+            }
         from artemis.core.diagnostics.emulator_manager import emulator_manager
 
         return await emulator_manager.stop()

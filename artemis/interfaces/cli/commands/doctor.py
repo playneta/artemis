@@ -48,6 +48,8 @@ from artemis.core.diagnostics.readiness import (
 from artemis.core.diagnostics.schema import ProbeResult, ProbeStatus
 from artemis.platform import OSType, platform
 from artemis.runtime.device_lock import DeviceExecutionLock
+from artemis.runtime.adb_endpoint import local_adb_server_control_allowed
+from artemis.runtime.serial_policy import REQUIRE_SERIAL_MESSAGE, require_serial_enabled
 
 
 @dataclass(frozen=True)
@@ -56,7 +58,7 @@ class ExtraRow:
 
     key: str
     title: str
-    status: str  # "pass" | "missing"
+    status: str  # "pass" | "missing" | "skipped"
     status_markup: str
     summary: str
     detail: str
@@ -202,6 +204,15 @@ def _helper_row(results: list[ProbeResult]) -> ExtraRow | None:
     person pre-install it so the first task does not pay the install delay, and
     tells them the helper is a thing they can remove.
     """
+    if require_serial_enabled():
+        return ExtraRow(
+            key="accessibility_helper",
+            title="Artemis Accessibility Helper",
+            status="skipped",
+            status_markup="[dim]○ Skipped[/dim]",
+            summary="Device checks skipped",
+            detail=REQUIRE_SERIAL_MESSAGE + "; doctor has no explicit device target.",
+        )
     from artemis.clients.screen_client_factory import resolve_backend
     from artemis.runtime.helper_manager import helper_manager
 
@@ -367,6 +378,8 @@ def _render_footer(console: Console, verdict: Verdict, results: list[ProbeResult
     if adb_keys_corrupted(results):
         tips.append(
             "• Corrupted ADB keys detected: run [bold cyan]artemis doctor --fix[/bold cyan]."
+            if local_adb_server_control_allowed()
+            else "• Local ADB keys do not control the remote server; its owner manages shared ADB lifecycle."
         )
     console.print(Panel("\n".join(tips), title="Action Required", expand=False))
 

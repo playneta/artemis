@@ -29,6 +29,11 @@ from rich.console import Console
 from rich.table import Table
 import typer
 
+from artemis.runtime.serial_policy import (
+    REQUIRE_SERIAL_MESSAGE,
+    require_device_serial,
+    require_serial_enabled,
+)
 from artemis.runtime.device_pool import device_pool
 from artemis.runtime.helper_manager import helper_manager
 from third_party.mobile_use.utils.logger import get_logger
@@ -38,11 +43,21 @@ helper_app = typer.Typer(help="Install, inspect, or remove the Artemis Accessibi
 
 SerialOption = Annotated[
     str | None,
-    typer.Option("--serial", "-s", help="Device serial. Defaults to the only ready device."),
+    typer.Option(
+        "--serial",
+        "-s",
+        help="Device serial. Required with ARTEMIS_REQUIRE_SERIAL; otherwise defaults to the only ready device.",
+    ),
 ]
 
 
 def _resolve_serial(serial: str | None) -> str:
+    if require_serial_enabled():
+        try:
+            return require_device_serial(serial) or ""
+        except ValueError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED)
+            raise typer.Exit(code=1) from exc
     if serial:
         return serial
     ready = [d.serial for d in device_pool.get_ready_devices()]
@@ -61,6 +76,12 @@ def _resolve_serial(serial: str | None) -> str:
 
 def _idle_ready_serials() -> list[str]:
     """Every authorized device that no Artemis task currently holds."""
+    if require_serial_enabled():
+        typer.secho(
+            f"{REQUIRE_SERIAL_MESSAGE}; --all is unavailable, use --serial for each device.",
+            fg=typer.colors.RED,
+        )
+        raise typer.Exit(code=1)
     return [d.serial for d in device_pool.get_ready_devices() if not d.is_busy]
 
 

@@ -35,6 +35,11 @@ except ImportError:
     from apps.admin_console.services import worker_process_io
     from apps.admin_console.services.media_service import media_service
 
+from artemis.runtime.serial_policy import (
+    SERIAL_REQUIRED_REASON,
+    require_device_serial,
+    require_serial_enabled,
+)
 from artemis.config import (
     TEST_DATA_DIR,
     TEST_OUTPUTS_DIR,
@@ -969,18 +974,19 @@ class TaskQueueService:
         """Return the rejection response for an unattached explicit serial, if any."""
         # Strict device binding: reject an explicitly requested serial that is not
         # attached and authorized, instead of silently running on another device.
-        # The shared validator fails open on an indeterminate/empty enumeration so
+        # The shared validator fails open only with the serial policy off so
         # the task can proceed and fail downstream with a clear no-device error.
         if device_serial:
             try:
                 from artemis.runtime import device_pool
 
                 rejection = await device_pool.validate_explicit_serial_async(device_serial)
-            except Exception:
-                rejection = None
+            except Exception as exc:
+                rejection = f"Device validation failed: {exc}" if require_serial_enabled() else None
             if rejection:
                 return {
                     "status": "rejected",
+                    **({"reason": SERIAL_REQUIRED_REASON} if require_serial_enabled() else {}),
                     "error": rejection,
                     "tasks": [],
                     "enqueued_count": 0,
@@ -1061,6 +1067,17 @@ class TaskQueueService:
         forwarded to the worker as ``--verification-level`` / ``--explorer-pro-mode``;
         they are normalised here so the queue item and the CLI see one spelling.
         """
+        if require_serial_enabled():
+            try:
+                device_serial = require_device_serial(device_serial)
+            except ValueError as exc:
+                return {
+                    "status": "rejected",
+                    "reason": SERIAL_REQUIRED_REASON,
+                    "error": str(exc),
+                    "tasks": [],
+                    "enqueued_count": 0,
+                }
         verification_level = (
             str(verification_level).strip().lower() or None if verification_level else None
         )

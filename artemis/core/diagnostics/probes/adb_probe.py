@@ -23,6 +23,13 @@ import subprocess
 import time
 from typing import Any
 
+from artemis.runtime.serial_policy import (
+    REQUIRE_SERIAL_MESSAGE,
+    diagnostic_serial,
+    require_device_serial,
+    require_serial_enabled,
+)
+from artemis.runtime.adb_endpoint import local_adb_server_control_allowed
 from artemis.core.diagnostics.probes.base import BaseProbe
 from artemis.core.diagnostics.schema import (
     DeviceInfo,
@@ -359,6 +366,8 @@ class AdbDeviceProbe(BaseProbe):
         device at submission time, so this path only checks ADB connectivity
         and Keyguard state with strict time bounds.
         """
+        if require_serial_enabled():
+            target_serial = require_device_serial(target_serial)
         adb_path = toolchain.resolve("adb")
         if not adb_path:
             return ProbeResult(
@@ -388,6 +397,8 @@ class AdbDeviceProbe(BaseProbe):
             )
 
         ready_serials = [serial for serial, state in device_states if state == "device"]
+        if require_serial_enabled() and target_serial not in ready_serials:
+            raise ValueError(f"Device {target_serial!r} is not connected and ready.")
         if not ready_serials:
             states = {state for _, state in device_states}
             summary = "Device Unauthorized" if "unauthorized" in states else "No Device Found"
@@ -424,7 +435,7 @@ class AdbDeviceProbe(BaseProbe):
         )
 
         # If preferred device is locked or unknown, check remaining ready devices for an unlocked one
-        if is_locked is not False and len(ready_serials) > 1:
+        if not require_serial_enabled() and is_locked is not False and len(ready_serials) > 1:
             for candidate in ready_serials:
                 if candidate == preferred:
                     continue
@@ -532,7 +543,9 @@ class AdbDeviceProbe(BaseProbe):
         # Lock state stays live, while static device properties and the installed
         # package inventory are cached to keep frequent dashboard probes cheap.
         for dev in devices:
-            if dev.state == "device":
+            if dev.state == "device" and (
+                not require_serial_enabled() or dev.serial == diagnostic_serial.get()
+            ):
                 try:
                     lock_state_task = asyncio.create_task(
                         self._get_dashboard_lock_state(adb_path, dev.serial)
@@ -676,11 +689,23 @@ class AdbDeviceProbe(BaseProbe):
             "devices": [d.model_dump() for d in devices],
         }
 
+        if require_serial_enabled() and not diagnostic_serial.get():
+            return ProbeResult(
+                id=self.probe_id,
+                category=self.category,
+                title="Device / Emulator Connected",
+                status=ProbeStatus.SKIPPED,
+                is_blocker=self.is_blocker,
+                summary="Device checks skipped",
+                description=REQUIRE_SERIAL_MESSAGE,
+                metadata={**metadata, "skipped": True, "reason": REQUIRE_SERIAL_MESSAGE},
+            )
+
         # 2. Case: No devices found
         if not devices:
             actions: list[ProbeAction] = []
 
-            if key_status.is_corrupted:
+            if key_status.is_corrupted and local_adb_server_control_allowed():
                 actions.append(
                     ProbeAction(
                         action_type="command",
@@ -690,7 +715,15 @@ class AdbDeviceProbe(BaseProbe):
                 )
 
             # If user has installed AVDs, generate exact launch commands for each
-            if installed_avds:
+            if require_serial_enabled():
+                actions.append(
+                    ProbeAction(
+                        action_type="hint",
+                        label="Shared emulator ownership",
+                        payload="The shared server owner manages emulators; ask its owner for a ready serial and pass device_serial.",
+                    )
+                )
+            elif installed_avds:
                 for avd in installed_avds:
                     actions.append(
                         ProbeAction(
@@ -734,6 +767,21 @@ class AdbDeviceProbe(BaseProbe):
                 actions=actions,
             )
 
+        if require_serial_enabled():
+            target = diagnostic_serial.get()
+            devices = [d for d in devices if d.serial == target]
+            if not devices:
+                return ProbeResult(
+                    id=self.probe_id,
+                    category=self.category,
+                    title="Device / Emulator Connected",
+                    status=ProbeStatus.FAIL,
+                    is_blocker=self.is_blocker,
+                    summary="Requested device not found",
+                    description=f"Device {target!r} is not connected.",
+                    metadata=metadata,
+                )
+
         # 3. Check for authorized and ready devices
         ready_devices = [d for d in devices if d.state == "device"]
         unauthorized_devices = [d for d in devices if d.state == "unauthorized"]
@@ -755,15 +803,27 @@ class AdbDeviceProbe(BaseProbe):
                         ),
                         metadata=metadata,
                         actions=[
-                            ProbeAction(
-                                action_type="command",
-                                label="Auto-Heal ADB Keys",
-                                payload="artemis doctor --fix",
+                            *(
+                                [
+                                    ProbeAction(
+                                        action_type="command",
+                                        label="Auto-Heal ADB Keys",
+                                        payload="artemis doctor --fix",
+                                    )
+                                ]
+                                if local_adb_server_control_allowed()
+                                else []
                             ),
-                            ProbeAction(
-                                action_type="command",
-                                label="Restart ADB Server",
-                                payload=f"{adb_path} kill-server && {adb_path} start-server",
+                            *(
+                                [
+                                    ProbeAction(
+                                        action_type="command",
+                                        label="Restart ADB Server",
+                                        payload=f"{adb_path} kill-server && {adb_path} start-server",
+                                    )
+                                ]
+                                if local_adb_server_control_allowed()
+                                else []
                             ),
                         ],
                     )
@@ -783,10 +843,16 @@ class AdbDeviceProbe(BaseProbe):
                             label="Authorize USB Debugging",
                             payload="Please unlock your Android phone and tap 'Allow' on the USB Debugging permission prompt.",
                         ),
-                        ProbeAction(
-                            action_type="command",
-                            label="Restart ADB Server",
-                            payload=f"{adb_path} kill-server && {adb_path} start-server",
+                        *(
+                            [
+                                ProbeAction(
+                                    action_type="command",
+                                    label="Restart ADB Server",
+                                    payload=f"{adb_path} kill-server && {adb_path} start-server",
+                                )
+                            ]
+                            if local_adb_server_control_allowed()
+                            else []
                         ),
                     ],
                 )

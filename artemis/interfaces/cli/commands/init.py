@@ -22,6 +22,7 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 
 from artemis.config.paths import get_env_file
+from artemis.runtime.serial_policy import require_serial_enabled
 
 
 def init_command() -> None:
@@ -59,51 +60,59 @@ def init_command() -> None:
         console.print("[bold red]API Key cannot be empty.[/bold red]")
         api_key = Prompt.ask(f"Enter {env_key}", password=True)
 
-    # 3. Scan for Android Devices
-    console.print("\n[bold]Step 3: Detecting Android Devices / Emulators...[/bold]")
-    detected_devices = []
-    adb_path = shutil.which("adb")
-    if adb_path:
-        try:
-            res = subprocess.run(
-                [adb_path, "devices", "-l"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            lines = [line_str.strip() for line_str in res.stdout.splitlines() if line_str.strip()]
-            for line in lines[1:]:
-                parts = line.split()
-                if len(parts) >= 2 and parts[1] == "device":
-                    serial = parts[0]
-                    extra = " ".join(parts[2:])
-                    detected_devices.append((serial, extra))
-        except (OSError, subprocess.SubprocessError):
-            # adb probe failed or timed out; continue setup with no devices.
-            pass
-
-    selected_serial = ""
-    if detected_devices:
+    if require_serial_enabled():
+        selected_serial = ""
         console.print(
-            f"[bold green]✔ Found {len(detected_devices)} connected device(s):[/bold green]"
+            "Device selection skipped: ARTEMIS_REQUIRE_SERIAL requires a serial in each device call."
         )
-        for idx, (serial, extra) in enumerate(detected_devices, 1):
-            console.print(f"  [{idx}] {serial} ({extra})")
-        if len(detected_devices) == 1:
-            selected_serial = detected_devices[0][0]
-            console.print(f"[dim]Auto-selected device: {selected_serial}[/dim]")
-        else:
-            dev_choice = Prompt.ask(
-                "Select device index",
-                choices=[str(i) for i in range(1, len(detected_devices) + 1)],
-                default="1",
-            )
-            selected_serial = detected_devices[int(dev_choice) - 1][0]
     else:
-        console.print(
-            "[bold yellow]⚠ No connected device detected right now.[/bold yellow]\n"
-            "[dim]Artemis will auto-detect your device when you connect it later.[/dim]"
-        )
+        # 3. Scan for Android Devices
+        console.print("\n[bold]Step 3: Detecting Android Devices / Emulators...[/bold]")
+        detected_devices = []
+        adb_path = shutil.which("adb")
+        if adb_path:
+            try:
+                res = subprocess.run(
+                    [adb_path, "devices", "-l"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                lines = [
+                    line_str.strip() for line_str in res.stdout.splitlines() if line_str.strip()
+                ]
+                for line in lines[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        serial = parts[0]
+                        extra = " ".join(parts[2:])
+                        detected_devices.append((serial, extra))
+            except (OSError, subprocess.SubprocessError):
+                # adb probe failed or timed out; continue setup with no devices.
+                pass
+
+        selected_serial = ""
+        if detected_devices:
+            console.print(
+                f"[bold green]✔ Found {len(detected_devices)} connected device(s):[/bold green]"
+            )
+            for idx, (serial, extra) in enumerate(detected_devices, 1):
+                console.print(f"  [{idx}] {serial} ({extra})")
+            if len(detected_devices) == 1:
+                selected_serial = detected_devices[0][0]
+                console.print(f"[dim]Auto-selected device: {selected_serial}[/dim]")
+            else:
+                dev_choice = Prompt.ask(
+                    "Select device index",
+                    choices=[str(i) for i in range(1, len(detected_devices) + 1)],
+                    default="1",
+                )
+                selected_serial = detected_devices[int(dev_choice) - 1][0]
+        else:
+            console.print(
+                "[bold yellow]⚠ No connected device detected right now.[/bold yellow]\n"
+                "[dim]Artemis will auto-detect your device when you connect it later.[/dim]"
+            )
 
     # 4. Generate .env File
     env_content = [
@@ -118,7 +127,7 @@ def init_command() -> None:
     ]
     if selected_serial:
         env_content.append(f"ADB_DEVICE_SERIAL={selected_serial}")
-    else:
+    elif not require_serial_enabled():
         env_content.append("# ADB_DEVICE_SERIAL=emulator-5554")
 
     env_content.extend(
@@ -181,7 +190,7 @@ def init_command() -> None:
             f"[bold green]🎉 Setup completed successfully![/bold green]\n\n"
             f"Configured [bold cyan]{provider_name}[/bold cyan] in [dim]{env_path}[/dim]\n\n"
             "Try running your first task:\n"
-            '  [bold cyan]uv run artemis run "Open YouTube and search for Lo-Fi Hip Hop"[/bold cyan]\n\n'
+            f'  [bold cyan]uv run artemis run "Open YouTube and search for Lo-Fi Hip Hop"{" --device-serial <serial>" if require_serial_enabled() else ""}[/bold cyan]\n\n'
             "Or connect/update your AI IDE anytime with:\n"
             "  [bold cyan]uv run artemis mcp --install all[/bold cyan]\n\n"
             "Or run health diagnostics anytime with:\n"

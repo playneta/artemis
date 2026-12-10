@@ -56,6 +56,12 @@ import threading
 import time
 from typing import Any, TypeVar
 
+from artemis.runtime.adb_endpoint import local_adb_server_control_allowed
+from artemis.runtime.serial_policy import (
+    REQUIRE_SERIAL_MESSAGE,
+    require_device_serial,
+    require_serial_enabled,
+)
 from artemis.runtime.device_lock import DeviceExecutionLock
 from third_party.mobile_use.utils.logger import get_logger
 
@@ -87,7 +93,11 @@ def _uiautomator_fix(serial: str | None) -> list[str]:
     )
     return [
         "Unlock the phone and keep the screen on (UIAutomator cannot dump a locked or sleeping screen).",
-        f"Restart the on-device UIAutomator server, then retry: {force_stops}",
+        (
+            f"Restart the on-device UIAutomator server, then retry: {force_stops}"
+            if local_adb_server_control_allowed()
+            else f"Ask the device owner to check the hierarchy service on {s}, then retry."
+        ),
         (
             "If it keeps failing, reinstall the UIAutomator server APKs: "
             f"python -m uiautomator2 purge --serial {s}, then python -m uiautomator2 init --serial {s} "
@@ -116,9 +126,17 @@ def fix_for_error(error: str | None, serial: str | None) -> list[str]:
     if "offline" in text:
         return [
             "Re-plug the USB cable (try another port or cable).",
-            "Run: adb reconnect (or adb kill-server, then adb start-server) and check adb devices -l.",
+            (
+                "Run: adb reconnect (or adb kill-server, then adb start-server) and check adb devices -l."
+                if local_adb_server_control_allowed()
+                else "Check the shared ADB server connection with its owner."
+            ),
         ]
     if "no android devices" in text or "no device" in text or "not found" in text:
+        if require_serial_enabled():
+            return [
+                "Ask the shared server owner for a ready serial and pass device_serial; its owner manages emulators."
+            ]
         return [
             "Connect an Android device with USB debugging enabled, or start an emulator.",
             "mobile_diagnose(launch_avd='<avd name>') boots a named AVD; adb devices -l lists what is attached.",
@@ -272,6 +290,17 @@ async def smoke_test_device(
          "error": str | None, "fix": list[str]}
     """
     started = time.monotonic()
+    if require_serial_enabled():
+        try:
+            device_serial = require_device_serial(device_serial)
+        except ValueError:
+            return {
+                "ok": False,
+                "skipped": True,
+                "serial": None,
+                "error": REQUIRE_SERIAL_MESSAGE,
+                "fix": [],
+            }
     requested_serial = _resolve_requested_serial(device_serial)
     result: dict[str, Any] = {
         "ok": False,

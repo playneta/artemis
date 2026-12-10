@@ -25,6 +25,8 @@ import threading
 import time
 from typing import Any
 
+from artemis.runtime.adb_endpoint import local_adb_server_control_allowed
+from artemis.runtime.serial_policy import require_device_serial, require_serial_enabled
 from artemis.runtime.device_lock import DeviceExecutionLock
 from artemis.toolchain import toolchain
 from third_party.mobile_use.utils.logger import get_logger
@@ -242,6 +244,8 @@ class DevicePool:
 
     async def _start_adb_server(self, timeout: float) -> None:
         """Best-effort bounded `adb start-server` so later queries hit a warm daemon."""
+        if not local_adb_server_control_allowed():
+            return
         adb = self._resolve_adb()
         if not adb:
             return
@@ -367,10 +371,12 @@ class DevicePool:
     def _explicit_serial_error(
         requested_serial: str, devices: list[DeviceStatus] | None
     ) -> str | None:
-        # Fail open on an indeterminate or empty enumeration (adb missing, server
+        # With the serial policy off, fail open on an empty enumeration (adb missing, server
         # blip, devices still handshaking): the submission proceeds and fails
         # downstream with a clear no-device error instead of a false hard reject.
         if not devices:
+            if require_serial_enabled():
+                return f"Device {requested_serial!r} is not connected or ADB enumeration failed."
             return None
         norm = DeviceExecutionLock._normalize_device_id
         state_by_serial = {norm(d.serial): d.state for d in devices}
@@ -405,24 +411,31 @@ class DevicePool:
         """Return ready devices that are not currently holding an execution lock."""
         return [d for d in self.list_devices() if d.state == "device" and not d.is_busy]
 
-    def get_claimed_serials(self) -> set[str]:
+    def get_claimed_serials(self, lock_scope: str | None = None) -> set[str]:
         """Return device serials Artemis currently claims on the ADB server.
 
         A device is claimed while any Artemis process holds its execution lock
         or has a live pending queue reservation targeting it. Placeholder
         reservations not yet bound to a concrete device ("pending"/"any")
         claim nothing. Read-only: computed purely from cross-process lock and
-        queue metadata, without any adb traffic.
+        queue metadata, without any adb traffic. If lock_scope is supplied,
+        only claims with the same normalized endpoint/device lock key count.
         """
         claimed: set[str] = set()
+
+        def add_claim(serial: str | None, scope: str | None) -> None:
+            if serial and (
+                lock_scope is None
+                or DeviceExecutionLock._normalize_lock_id(serial, scope)
+                == DeviceExecutionLock._normalize_lock_id(serial, lock_scope)
+            ):
+                claimed.add(str(serial))
+
         try:
             for owner in DeviceExecutionLock.get_active_owners().values():
-                if owner.device_id:
-                    claimed.add(str(owner.device_id))
+                add_claim(owner.device_id, getattr(owner, "lock_scope", None))
             for item in DeviceExecutionLock.get_queued_tasks():
-                serial = item.get("device_serial")
-                if serial:
-                    claimed.add(str(serial))
+                add_claim(item.get("device_serial"), item.get("adb_endpoint_id"))
         except Exception as exc:
             logger.debug(f"Could not compute claimed device serials: {exc}")
         claimed.discard("pending")
@@ -439,15 +452,24 @@ class DevicePool:
             selects the first ready device so the task will queue on it.
             Returns None if no devices are attached.
         """
+        if require_serial_enabled():
+            preferred_serial = require_device_serial(preferred_serial)
         return self._pick_device(self.list_devices(), preferred_serial)
 
     async def select_device_async(self, preferred_serial: str | None = None) -> str | None:
         """Select a device without blocking the caller on ADB enumeration."""
+        if require_serial_enabled():
+            preferred_serial = require_device_serial(preferred_serial)
         return self._pick_device(await self.list_devices_async(), preferred_serial)
 
     def _pick_device(
         self, all_devs: list[DeviceStatus], preferred_serial: str | None
     ) -> str | None:
+        if require_serial_enabled():
+            preferred_serial = require_device_serial(preferred_serial)
+            error = self._explicit_serial_error(preferred_serial or "", all_devs)
+            if error:
+                raise ValueError(error)
         ready_devs = [d for d in all_devs if d.state == "device"]
 
         if preferred_serial:

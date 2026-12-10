@@ -24,6 +24,7 @@ import subprocess
 import time
 from collections.abc import AsyncGenerator
 
+from artemis.runtime.serial_policy import require_device_serial, require_serial_enabled
 from artemis.toolchain import find_adb
 
 logger = logging.getLogger("artemis.stream_service")
@@ -42,6 +43,8 @@ class DeviceStreamService:
 
     async def get_device_serial(self) -> str | None:
         """Find the currently connected active ADB device serial."""
+        if require_serial_enabled():
+            require_device_serial(None)
         try:
             adb_bin = find_adb()
             proc = await asyncio.create_subprocess_exec(

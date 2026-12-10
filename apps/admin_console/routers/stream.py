@@ -17,7 +17,8 @@
 Exposes real-time screen streaming endpoints for the Web UI.
 """
 
-from fastapi import APIRouter
+from artemis.runtime.serial_policy import REQUIRE_SERIAL_MESSAGE, require_serial_enabled
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 try:
@@ -31,6 +32,11 @@ router = APIRouter(tags=["stream"])
 @router.get("/api/stream/device-live")
 async def stream_device_live():
     """Streams live device screen frames as multipart MJPEG."""
+    if require_serial_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail=REQUIRE_SERIAL_MESSAGE + "; live streaming has no explicit target.",
+        )
     return StreamingResponse(
         device_stream_service.mjpeg_frame_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
@@ -46,6 +52,11 @@ async def stream_device_live():
 @router.get("/api/stream/device-state")
 async def get_device_stream_state():
     """Returns whether an ADB device is connected and live streaming is available."""
+    if require_serial_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail=REQUIRE_SERIAL_MESSAGE + "; live streaming has no explicit target.",
+        )
     serial = await device_stream_service.get_device_serial()
     return JSONResponse(
         {

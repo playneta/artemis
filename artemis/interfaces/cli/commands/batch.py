@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 from typing import Annotated
 
+from artemis.runtime.serial_policy import SERIAL_REQUIRED_REASON
 from artemis.config import initialize_llm_config
 from artemis.sdk import Agent
 from artemis.sdk.builders import Builders
@@ -226,6 +227,14 @@ def batch_command(
                     explorer_mode=explorer_pro_mode,
                     base_url=base_url,
                 )
+                if (
+                    resp
+                    and resp.get("status") == "rejected"
+                    and resp.get("reason") == SERIAL_REQUIRED_REASON
+                ):
+                    error = resp.get("error") or "Task rejected by Artemis Daemon."
+                    console.print(f"[bold red]✖ Task rejected[/bold red]: {error}")
+                    raise SystemExit(1)
                 if resp and resp.get("tasks"):
                     console.print(
                         f"[bold green]✓[/bold green] Enqueued {len(task_list)} batch tasks in Daemon scheduler.\n"

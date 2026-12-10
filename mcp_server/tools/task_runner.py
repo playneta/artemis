@@ -26,6 +26,11 @@ import uuid
 from mcp_server.base import mcp
 from mcp_server.notifiers import notify
 from mcp_server.utils import env_utils
+from artemis.runtime.serial_policy import (
+    SERIAL_REQUIRED_REASON,
+    require_device_serial,
+    require_serial_enabled,
+)
 from artemis.config import ExplorerVersion, checker_overrides_for_level
 from artemis.config.runtime import read_ipc_port
 from artemis.runtime import (
@@ -152,20 +157,32 @@ def _validate_device_serial(device_serial: str) -> dict[str, Any] | None:
     validation is skipped rather than blocking task submission.
     """
     try:
-        # The shared validator fails open on an indeterminate/empty enumeration:
+        # The shared validator fails open only with the serial policy off:
         # the task proceeds and fails downstream with a clear no-device error.
         detail = device_pool.validate_explicit_serial(device_serial)
-    except Exception:
+    except Exception as exc:
+        if require_serial_enabled():
+            return {
+                "status": "failed",
+                "reason": SERIAL_REQUIRED_REASON,
+                "error": f"Device validation failed: {exc}",
+                "message": f"Device validation failed: {exc}",
+            }
         return None
     if detail is None:
         return None
     return {
         "status": "failed",
+        **({"reason": SERIAL_REQUIRED_REASON} if require_serial_enabled() else {}),
         "error": detail,
         "message": (
             f"{detail} Task rejected to prevent execution on an unintended device. "
             "Run `adb devices -l` to inspect attached hardware, then resubmit with a "
-            "valid serial (or omit device_serial for automatic selection)."
+            + (
+                "valid serial; ARTEMIS_REQUIRE_SERIAL requires the device_serial argument."
+                if require_serial_enabled()
+                else "valid serial (or omit device_serial for automatic selection)."
+            )
         ),
     }
 
@@ -262,7 +279,8 @@ def mobile_run_task(
         app_path: Optional local APK path to install before running.
         expected_output_desc: Optional, Pro only. If set, a summarization agent
           writes a report to `output.md` in `notes_dir`. Ignored for Flash.
-        device_serial: Optional device serial (e.g. "emulator-5554") to bind
+        device_serial: Required with ARTEMIS_REQUIRE_SERIAL; supply the call argument.
+          Otherwise optional device serial (e.g. "emulator-5554") to bind
           execution to a specific device; distinct devices run concurrently.
           If omitted, an available device is selected automatically. When
           several devices are attached, confirm the target with the user first
@@ -278,6 +296,9 @@ def mobile_run_task(
           `"pro"` (3-turn ReAct), `"ultra"` (deep pixel reasoning; slowest).
           Ignored for Flash.
     """
+    if require_serial_enabled():
+        device_serial = require_device_serial(device_serial)
+
     # 0. Validate and normalize model
     if model.lower() not in ("flash", "pro"):
         raise ValueError(f"Invalid model '{model}'. Must be either 'Flash' or 'Pro'.")
@@ -305,7 +326,12 @@ def mobile_run_task(
     if device_serial:
         rejection = _validate_device_serial(device_serial)
         if rejection:
-            trace_store.update_trace_status(trace_id, "failed", error=rejection["error"])
+            trace_store.update_trace_status(
+                trace_id,
+                "failed",
+                error=rejection["error"],
+                **({"reason": rejection["reason"]} if rejection.get("reason") else {}),
+            )
             return {"trace_id": trace_id, **rejection}
 
     # 3. Dispatch via unified Artemis Daemon scheduler if available (unless standalone forced)
@@ -329,11 +355,17 @@ def mobile_run_task(
                 )
                 if resp and resp.get("status") == "rejected":
                     rejection_error = resp.get("error") or "Task rejected by Artemis Daemon."
-                    trace_store.update_trace_status(trace_id, "failed", error=rejection_error)
+                    trace_store.update_trace_status(
+                        trace_id,
+                        "failed",
+                        error=rejection_error,
+                        **({"reason": resp["reason"]} if resp.get("reason") else {}),
+                    )
                     return {
                         "trace_id": trace_id,
                         "status": "failed",
                         "error": rejection_error,
+                        **({"reason": resp["reason"]} if resp.get("reason") else {}),
                         "message": f"Task rejected by Artemis Daemon: {rejection_error}",
                     }
                 if resp and resp.get("tasks"):

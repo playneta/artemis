@@ -18,6 +18,11 @@ import json
 from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from artemis.runtime.serial_policy import (
+    SERIAL_REQUIRED_REASON,
+    require_device_serial,
+    require_serial_enabled,
+)
 from artemis.core.diagnostics import readiness_engine
 from artemis.runtime import DeviceExecutionLock, device_pool
 
@@ -68,6 +73,18 @@ async def get_task_catalog():
 
 @router.post("/api/run")
 async def run_task(request: RunRequest):
+    if require_serial_enabled():
+        try:
+            request.device_serial = require_device_serial(request.device_serial)
+        except ValueError as exc:
+            return {
+                "status": "rejected",
+                "reason": SERIAL_REQUIRED_REASON,
+                "error": str(exc),
+                "tasks": [],
+                "enqueued_count": 0,
+                "total_queued": len(state.queue_tasks),
+            }
     incoming_goals = []
     if request.goals:
         incoming_goals = request.goals
@@ -122,11 +139,12 @@ async def run_task(request: RunRequest):
     if request.device_serial:
         try:
             rejection = await device_pool.validate_explicit_serial_async(request.device_serial)
-        except Exception:
-            rejection = None
+        except Exception as exc:
+            rejection = f"Device validation failed: {exc}" if require_serial_enabled() else None
         if rejection:
             return {
                 "status": "rejected",
+                **({"reason": SERIAL_REQUIRED_REASON} if require_serial_enabled() else {}),
                 "error": rejection,
                 "tasks": [],
                 "enqueued_count": 0,
@@ -141,7 +159,21 @@ async def run_task(request: RunRequest):
     # prefers the diagnostics target preference, then any unlocked ready
     # device); the verified serial is bound below.
     target_serial = request.device_serial
-    device_probe = await readiness_engine.run_device_submission_probe(target_serial=target_serial)
+    try:
+        device_probe = await readiness_engine.run_device_submission_probe(
+            target_serial=target_serial
+        )
+    except ValueError as exc:
+        if require_serial_enabled():
+            return {
+                "status": "rejected",
+                "reason": SERIAL_REQUIRED_REASON,
+                "error": str(exc),
+                "tasks": [],
+                "enqueued_count": 0,
+                "total_queued": len(state.queue_tasks),
+            }
+        raise
     if device_probe and device_probe.summary in {"Device Locked", "Lock State Unknown"}:
         locked_serial = (
             device_probe.metadata.get("active_device", {}).get("serial") or target_serial or ""
@@ -155,6 +187,15 @@ async def run_task(request: RunRequest):
                 "  ", " "
             ).strip()
         )
+        if require_serial_enabled():
+            return {
+                "status": "rejected",
+                "reason": SERIAL_REQUIRED_REASON,
+                "error": detail,
+                "tasks": [],
+                "enqueued_count": 0,
+                "total_queued": len(state.queue_tasks),
+            }
         raise HTTPException(status_code=409, detail=detail)
 
     if device_probe and device_probe.metadata.get("active_device"):
