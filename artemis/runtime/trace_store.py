@@ -285,6 +285,7 @@ def update_trace_status(
     error: str | None = None,
     result: Any | None = None,
     device_serial: str | None = None,
+    reason: str | None = None,
 ) -> dict[str, Any] | None:
     """Updates specific fields of the status.json for a given trace_id.
 
@@ -312,6 +313,8 @@ def update_trace_status(
         if status in ("completed", "failed", "cancelled"):
             data["end_time"] = time.time()
 
+        if reason is not None:
+            data["reason"] = reason
         if error is not None:
             data["error"] = error
         if result is not None:

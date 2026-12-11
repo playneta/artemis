@@ -168,6 +168,37 @@ def current_adb_endpoint() -> AdbEndpoint:
     return AdbEndpoint.create(str(host), int(port))
 
 
+def local_adb_server_control_allowed() -> bool:
+    """Permit server lifecycle commands only for an unambiguous local default."""
+    # Every configured address must be loopback:5037; malformed sockets are remote.
+    socket = os.environ.get("ADB_SERVER_SOCKET")
+    if socket:
+        match = re.fullmatch(r"tcp:(?:(\[::1\]|[^:\[\]]+):)?([0-9]+)", socket)
+        if not match:
+            return False
+        host, port = match.groups()
+        if (host or "localhost").lower() not in {"127.0.0.1", "localhost", "[::1]"} or port != str(
+            DEFAULT_ADB_PORT
+        ):
+            return False
+    remote = any(
+        os.environ.get(name, "localhost").lower() not in _LOCAL_HOSTS
+        for name in ("ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_HOST", "ADB_HOST")
+    ) or any(
+        os.environ.get(name, str(DEFAULT_ADB_PORT)) != str(DEFAULT_ADB_PORT)
+        for name in ("ANDROID_ADB_SERVER_PORT", "ADB_PORT")
+    )
+    try:
+        # Validate a configured zero port too: current_adb_endpoint treats it as unset.
+        AdbEndpoint.create(
+            str(settings.ADB_HOST or DEFAULT_ADB_HOST),
+            int(settings.ADB_PORT if settings.ADB_PORT is not None else DEFAULT_ADB_PORT),
+        )
+        return not remote and current_adb_endpoint().is_local_default
+    except ValueError:  # Includes InvalidAdbEndpoint from malformed .env settings.
+        return False
+
+
 def adb_command(arguments: Sequence[str]) -> list[str]:
     """Resolve the ADB binary and add the configured server's host and port."""
     return AdbSession(current_adb_endpoint()).command(arguments)

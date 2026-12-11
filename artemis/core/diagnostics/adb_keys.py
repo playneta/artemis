@@ -30,6 +30,7 @@ import subprocess
 import time
 from typing import Any
 
+from artemis.runtime.adb_endpoint import local_adb_server_control_allowed
 from artemis.toolchain import toolchain
 from third_party.mobile_use.utils.logger import get_logger
 
@@ -169,6 +170,15 @@ def heal_adb_keys(adb_path: str | None = None, force: bool = False) -> dict[str,
     2. Restarts the ADB server to cleanly generate a fresh RSA 2048-bit key pair.
     3. Verifies that the new key pair is healthy and valid.
     """
+    if not local_adb_server_control_allowed():
+        return {
+            "success": True,
+            "repaired": False,
+            "skipped": True,
+            "skip_reason": "remote_lifecycle",
+            "message": "Remote ADB is managed by its owner; local key files are unchanged.",
+        }
+
     status = inspect_adb_keys()
     if not status.is_corrupted and not force:
         return {

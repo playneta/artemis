@@ -41,6 +41,7 @@ try:
 except Exception:
     load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 
+from artemis.runtime.serial_policy import require_device_serial, require_serial_enabled
 from artemis.runtime import trace_store
 from mcp_server.notifiers import notify
 from mcp_server.utils import device_utils
@@ -129,6 +130,8 @@ async def run_task(
     knobs mirroring ``artemis run --verification-level / --explorer-pro-mode``;
     the Flash profile ignores them.
     """
+    if require_serial_enabled():
+        device_serial = require_device_serial(device_serial)
     trace_dir = trace_store.get_trace_dir(trace_id)
     os.makedirs(trace_dir, exist_ok=True)
     stdout_log_path = os.path.join(trace_dir, "stdout.log")
@@ -169,6 +172,9 @@ async def run_task(
         from artemis.sdk.types import AgentProfile
 
         connected_devices = device_utils.get_connected_devices(adb_path)
+
+        if require_serial_enabled() and device_serial not in connected_devices:
+            raise ValueError(f"Device {device_serial!r} is not connected and ready.")
 
         if device_serial:
             target_serial = device_serial
@@ -239,6 +245,10 @@ async def run_task(
         actual_serial = (
             getattr(getattr(agent, "_device_context", None), "device_id", None) or target_serial
         )
+        if require_serial_enabled() and actual_serial != device_serial:
+            raise ValueError(
+                f"Requested device {device_serial!r}, but agent bound to {actual_serial!r}."
+            )
         if actual_serial:
             target_serial = actual_serial
             trace_store.update_trace_device_serial(trace_id, actual_serial)

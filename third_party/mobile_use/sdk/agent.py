@@ -44,6 +44,7 @@ from adbutils import AdbClient
 from PIL import Image
 from pydantic import BaseModel
 
+from artemis.runtime.serial_policy import require_device_serial, require_serial_enabled
 from artemis.agents.flash.runner import FlashRunner
 from artemis.agents.outputter.outputter import outputter
 from artemis.clients.screen_client_factory import (
@@ -139,6 +140,8 @@ class AgentBase:
         retry_wait_seconds: int = 5,
     ):
 
+        if require_serial_enabled():
+            require_device_serial(self._config.device_id)
         if os.environ.get("ARTEMIS_CLOUD_MODE") != "1" and not which("adb"):
             raise ExecutableNotFoundError("adb")
 
@@ -148,9 +151,15 @@ class AgentBase:
 
         # Get first available device ID
         if os.environ.get("ARTEMIS_CLOUD_MODE") == "1":
-            device_id = os.environ.get("ADB_DEVICE_SERIAL", "cloud_device")
+            device_id = (
+                self._config.device_id
+                if require_serial_enabled()
+                else os.environ.get("ADB_DEVICE_SERIAL", "cloud_device")
+            )
             platform = DevicePlatform.ANDROID
         elif not self._config.device_id or not self._config.device_platform:
+            if require_serial_enabled():
+                require_device_serial(None)
             device_id, platform, _ = get_first_device(logger=logger)
         else:
             device_id, platform = (

@@ -44,7 +44,8 @@ async def mobile_get_device_state(view_type: str, device_serial: str | None = No
             returns the image's local file URI.
           - "hierarchy": returns the simplified text-labeled element list —
             exactly what the automation subagent sees when making decisions.
-        device_serial: Optional device serial (e.g. "emulator-5554") to inspect
+        device_serial: Required with ARTEMIS_REQUIRE_SERIAL; supply the call argument.
+          Otherwise optional device serial (e.g. "emulator-5554") to inspect
           a specific device; omitted → the default connected device. With
           several devices attached, confirm the target with the user
           (`adb devices -l` lists serials).

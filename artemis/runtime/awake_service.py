@@ -24,8 +24,9 @@ from typing import Iterable
 
 from adbutils import AdbClient
 
+from artemis.runtime.serial_policy import require_serial_enabled
 from artemis.config import settings
-from artemis.runtime.adb_endpoint import adb_command
+from artemis.runtime.adb_endpoint import adb_command, current_adb_endpoint
 from artemis.runtime.awake_lease import ScreenAwakeLease
 from third_party.mobile_use.utils.logger import get_logger
 
@@ -163,6 +164,9 @@ def _discover_connected_device_ids() -> list[str]:
     except (TypeError, ValueError):
         port = 5037
 
+    endpoint = current_adb_endpoint() if require_serial_enabled() else None
+    if endpoint is not None:
+        host, port = endpoint.host, endpoint.port
     try:
         devices = AdbClient(host=host, port=port).device_list()
         serials = [device.serial for device in devices if device.serial]
@@ -170,7 +174,7 @@ def _discover_connected_device_ids() -> list[str]:
         logger.debug(f"Could not discover a device for the USB awake policy: {exc}")
         return []
 
-    if target:
+    if target and not require_serial_enabled():
         return [target] if target in serials else []
     # Keep awake only the devices Artemis actually manages: serials claimed in
     # the device pool by an active execution lock or a live queue reservation.
@@ -179,7 +183,11 @@ def _discover_connected_device_ids() -> list[str]:
     try:
         from artemis.runtime.device_pool import device_pool
 
-        claimed = device_pool.get_claimed_serials()
+        claimed = (
+            device_pool.get_claimed_serials(lock_scope=endpoint.identity)
+            if endpoint
+            else device_pool.get_claimed_serials()
+        )
     except Exception as exc:
         logger.debug(f"Could not query claimed devices for the awake policy: {exc}")
         return []

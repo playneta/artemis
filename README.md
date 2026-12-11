@@ -220,7 +220,7 @@ from artemis_client import ArtemisClient
 async def main():
     client = ArtemisClient(
         "http://artemis-host:8000",
-        device_serial="emulator-5554",  # optional: target specific device serial
+        device_serial="emulator-5554",  # required by a strict daemon; optional otherwise
         default_profile="flash",  # "flash" (fast reactive) or "pro" (deep reasoning)
     )
 
@@ -252,6 +252,13 @@ if __name__ == "__main__":
 * **Python SDK**: Integrates as a standard Python library into existing automated testing frameworks (e.g., pytest) or CI/CD pipelines with strongly typed Pydantic structured outputs and assertion support.
 
 ### Multiple local daemons
+
+Set `ARTEMIS_REQUIRE_SERIAL=1` (also `true`/`yes`, case-insensitive) in both daemon and MCP environments when sharing a remote ADB server. Device tasks and observations then require an explicit `device_serial`; diagnostics skip untargeted device checks.
+`artemis run` always forwards an explicit `--device-serial`; `ADB_DEVICE_SERIAL` from env/`.env` is treated as explicit only when ARTEMIS_REQUIRE_SERIAL is enabled in the CLI's own environment. MCP accepts only the call argument.
+`artemis batch` has no serial option and cannot submit to a strict daemon; use `artemis run --device-serial` or MCP instead.
+With the flag enabled, `artemis init` runs the API-key/MCP wizard while skipping device discovery, selection and serial writes; provide the serial in each device call.
+Strict daemon policy refusals return `status=rejected, reason=serial_required`: run/batch clients must not fall back locally for this reason; other rejections retain legacy behavior.
+ADB lifecycle commands require every configured socket/host/port and selected endpoint to be local default (loopback:5037).
 
 Set `ARTEMIS_DAEMON_PORT` to the matching HTTP port in each daemon's MCP or CLI
 client environment. Background launches pass this port to the daemon and its

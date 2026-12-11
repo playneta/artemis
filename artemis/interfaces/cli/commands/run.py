@@ -19,6 +19,11 @@ import os
 from typing import Annotated
 
 from langchain_core.callbacks.base import Callbacks
+from artemis.runtime.serial_policy import (
+    SERIAL_REQUIRED_REASON,
+    require_device_serial,
+    require_serial_enabled,
+)
 from artemis.config import checker_overrides_for_level, settings
 from artemis.utils.startup_progress import publish_startup_progress
 from third_party.mobile_use.main import (
@@ -137,6 +142,8 @@ async def execute_task(
     target_serial = (
         device_serial or settings.ADB_DEVICE_SERIAL or os.environ.get("ADB_DEVICE_SERIAL")
     )
+    if require_serial_enabled():
+        target_serial = require_device_serial(target_serial)
     if not target_serial:
         try:
             from artemis.runtime import device_pool
@@ -301,6 +308,21 @@ def run_command(
 
     console = Console()
 
+    try:
+        device_serial = (
+            require_device_serial(
+                device_serial or settings.ADB_DEVICE_SERIAL or os.environ.get("ADB_DEVICE_SERIAL")
+            )
+            if require_serial_enabled()
+            else device_serial
+        )
+    except ValueError as exc:
+        try:
+            console.print(f"[bold red]✖ Task rejected[/bold red]: {exc}")
+        except Exception:
+            raise SystemExit(1) from None
+        raise SystemExit(1) from None
+
     is_worker = (
         os.environ.get("ARTEMIS_TASK_WORKER") == "1"
         or os.environ.get("ARTEMIS_DEVICE_QUEUE_TICKET") is not None
@@ -337,6 +359,17 @@ def run_command(
                     ingress="cli",
                     base_url=base_url,
                 )
+                if (
+                    resp
+                    and resp.get("status") == "rejected"
+                    and resp.get("reason") == SERIAL_REQUIRED_REASON
+                ):
+                    error = resp.get("error") or "Task rejected by Artemis Daemon."
+                    try:
+                        console.print(f"[bold red]✖ Task rejected[/bold red]: {error}")
+                    except Exception:
+                        raise SystemExit(1) from None
+                    raise SystemExit(1) from None
                 if resp and resp.get("tasks"):
                     console.print(
                         f"[bold green]✓[/bold green] Task scheduled in unified queue (Session: [cyan]{target_sid}[/cyan])"

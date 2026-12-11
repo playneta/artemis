@@ -44,7 +44,32 @@ for _daemon_env_name in _DAEMON_ENV_NAMES:
 def _isolate_daemon_environment(monkeypatch):
     """Prevent a developer shell's daemon endpoint from leaking between tests."""
     for name in _DAEMON_ENV_NAMES:
+        monkeypatch.setenv(name, os.environ.get(name, ""))
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_adb_keys(monkeypatch, tmp_path):
+    """Confine key paths and restore endpoint environment, including absent keys."""
+    from artemis.core.diagnostics import adb_keys
+
+    # Track absent endpoint keys too, before activation can create them.
+    for name in ("ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"):
+        value = os.environ.get(name)
+        monkeypatch.setenv(name, value if value is not None else "")
+        if value is None:
+            monkeypatch.delenv(name)
+
+    monkeypatch.setenv("ADB_VENDOR_KEYS", str(tmp_path / ".android" / "adbkey"))
+    original_key_paths = adb_keys.get_adb_key_paths
+
+    def guarded_key_paths():
+        paths = original_key_paths()
+        if any(not path.resolve().is_relative_to(tmp_path.resolve()) for path in paths):
+            pytest.fail(f"ADB key paths outside tmp_path: {paths!r}")
+        return paths
+
+    monkeypatch.setattr(adb_keys, "get_adb_key_paths", guarded_key_paths)
 
 
 @pytest.fixture

@@ -16,6 +16,7 @@
 
 import os
 import subprocess
+from unittest.mock import patch
 
 import pytest
 
@@ -28,6 +29,15 @@ from artemis.core.diagnostics.adb_server_connection import (
 )
 from artemis.core.diagnostics.engine import ReadinessEngine
 from artemis.runtime.adb_endpoint import ADB_ENDPOINT_ID_ENV, AdbSession
+
+
+@pytest.fixture(autouse=True)
+def restore_endpoint_after_test(monkeypatch):
+    """Endpoint activation mutates both settings and env; preserve the caller's state."""
+    monkeypatch.setattr(settings, "ADB_HOST", settings.ADB_HOST)
+    monkeypatch.setattr(settings, "ADB_PORT", settings.ADB_PORT)
+    with patch.dict(os.environ):
+        yield
 
 
 @pytest.mark.parametrize(
