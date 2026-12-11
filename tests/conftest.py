@@ -47,6 +47,23 @@ def _isolate_daemon_environment(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_adb_keys(monkeypatch, tmp_path):
+    """Keep diagnostic/self-heal key resolution inside the current test directory."""
+    from artemis.core.diagnostics import adb_keys
+
+    monkeypatch.setenv("ADB_VENDOR_KEYS", str(tmp_path / ".android" / "adbkey"))
+    original_key_paths = adb_keys.get_adb_key_paths
+
+    def guarded_key_paths():
+        paths = original_key_paths()
+        if any(not path.resolve().is_relative_to(tmp_path.resolve()) for path in paths):
+            pytest.fail(f"ADB key paths outside tmp_path: {paths!r}")
+        return paths
+
+    monkeypatch.setattr(adb_keys, "get_adb_key_paths", guarded_key_paths)
+
+
 @pytest.fixture
 def mock_driver():
     """Provide an isolated mock mobile driver."""

@@ -71,6 +71,8 @@ class FixOutcome:
     fix: str
     success: bool
     message: str
+    skipped: bool = False
+    skip_reason: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -93,6 +95,8 @@ async def _apply_fixes(results: list[ProbeResult]) -> list[FixOutcome]:
             FixOutcome(
                 fix="heal_adb_keys",
                 success=bool(result.get("success")),
+                skipped=bool(result.get("skipped")),
+                skip_reason=result.get("skip_reason"),
                 message=str(result.get("message") or "")
                 or ("Corrupted RSA keys regenerated." if result.get("success") else "Heal failed."),
             )
@@ -332,7 +336,13 @@ def _render_table(results: list[ProbeResult], extras: list[ExtraRow]) -> Table:
 def _render_fixes(console: Console, fixes: list[FixOutcome]) -> None:
     lines = []
     for outcome in fixes:
-        mark = "[bold green]✔[/bold green]" if outcome.success else "[bold red]✖[/bold red]"
+        mark = (
+            "[dim]○[/dim]"
+            if outcome.skipped
+            else "[bold green]✔[/bold green]"
+            if outcome.success
+            else "[bold red]✖[/bold red]"
+        )
         lines.append(f"{mark} {escape(outcome.fix)}: {escape(outcome.message)}")
     console.print(Panel("\n".join(lines), title="Repairs (--fix)", expand=False))
     console.print()
@@ -419,7 +429,16 @@ def _json_document(
             }
             for e in extras
         },
-        "fixes": [{"fix": f.fix, "success": f.success, "message": f.message} for f in fixes],
+        "fixes": [
+            {
+                "fix": f.fix,
+                "success": f.success,
+                "message": f.message,
+                "skipped": f.skipped,
+                **({"skip_reason": f.skip_reason} if f.skip_reason is not None else {}),
+            }
+            for f in fixes
+        ],
     }
 
 

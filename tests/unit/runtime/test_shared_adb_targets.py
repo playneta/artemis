@@ -87,6 +87,18 @@ def local_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(socket, "getaddrinfo", no_network)
     monkeypatch.setattr(urllib.request, "urlopen", no_network)
 
+    # Resolve all default keys inside this test and fail before any external key I/O.
+    monkeypatch.setenv("ADB_VENDOR_KEYS", str(tmp_path / "adbkey"))
+    original_key_paths = adb_keys.get_adb_key_paths
+
+    def guarded_key_paths():
+        paths = original_key_paths()
+        if any(not path.resolve().is_relative_to(tmp_path.resolve()) for path in paths):
+            pytest.fail(f"ADB key paths outside tmp_path: {paths!r}")
+        return paths
+
+    monkeypatch.setattr(adb_keys, "get_adb_key_paths", guarded_key_paths)
+
     # Model ARTEMIS's normal generated socket instead of deleting it.
     for key, value in LOCAL_ENV.items():
         monkeypatch.setenv(key, value)
@@ -98,6 +110,7 @@ def local_environment(monkeypatch, tmp_path):
         "ARTEMIS_CLOUD_MODE",
         "ADB_DEVICE_SERIAL",
         "ARTEMIS_DEVICE_ID",
+        "ARTEMIS_ADB_ENDPOINT_ID",
     ]:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(settings, "ADB_HOST", "127.0.0.1")
@@ -161,7 +174,10 @@ async def test_local_socket_allows_lifecycle_and_advice(monkeypatch, tmp_path, s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("activation", ["synchronize", "use_local", "worker"])
-async def test_generated_local_socket_remains_local(monkeypatch, activation):
+async def test_generated_local_socket_remains_local(monkeypatch, tmp_path, activation):
+    monkeypatch.setattr(
+        adb_keys, "get_adb_key_paths", lambda: (tmp_path / "adbkey", tmp_path / "adbkey.pub")
+    )
     manager = AdbServerConnectionManager(env_files=[])
     if activation == "synchronize":
         manager.synchronize_environment()
@@ -201,6 +217,7 @@ def test_clean_process_engine_import_preserves_local_lifecycle(tmp_path):
     environment.update(
         {key: value for key, value in LOCAL_ENV.items() if key != "ADB_SERVER_SOCKET"}
     )
+    environment["ADB_VENDOR_KEYS"] = str(tmp_path / "child-adbkey")
     environment["PYTHONPATH"] = (
         str(Path(__file__).resolve().parents[3]) + os.pathsep + environment.get("PYTHONPATH", "")
     )
@@ -214,6 +231,15 @@ socket.create_connection = socket.getaddrinfo = no_network
 from artemis.runtime.adb_endpoint import local_adb_server_control_allowed
 assert local_adb_server_control_allowed()
 from artemis.core.diagnostics.engine import ReadinessEngine
+from pathlib import Path
+from artemis.core.diagnostics import adb_keys
+original_key_paths = adb_keys.get_adb_key_paths
+def guarded_key_paths():
+    paths = original_key_paths()
+    if any(not path.resolve().is_relative_to(Path(os.environ['TMPDIR']).parent.resolve()) for path in paths):
+        raise BaseException(f"Unexpected child ADB key paths: {paths!r}")
+    return paths
+adb_keys.get_adb_key_paths = guarded_key_paths
 assert os.environ['ADB_SERVER_SOCKET'] == 'tcp:127.0.0.1:5037'
 assert local_adb_server_control_allowed()
 with patch('subprocess.run') as run:
@@ -1017,3 +1043,33 @@ def test_fixture_rejects_real_network(kind):
                 if kind == "create_connection"
                 else "http://127.0.0.1:8000/api/status"
             )
+
+
+@pytest.mark.parametrize("location", ["inside", "outside"])
+def test_adb_key_path_guard_confines_resolution(monkeypatch, tmp_path, location):
+    if location == "inside":
+        assert all(
+            path.resolve().is_relative_to(tmp_path.resolve())
+            for path in adb_keys.get_adb_key_paths()
+        )
+    else:
+        monkeypatch.setenv("ADB_VENDOR_KEYS", str(tmp_path.parent / "outside-adbkey"))
+        with pytest.raises(pytest.fail.Exception, match="ADB key paths outside tmp_path"):
+            adb_keys.get_adb_key_paths()
+
+
+def test_endpoint_activation_fixture_restores_every_environment_key(monkeypatch, tmp_path):
+    import os
+    from artemis.core.diagnostics.adb_server_connection import AdbServerConnectionManager
+    from artemis.runtime.adb_endpoint import AdbEndpoint
+
+    monkeypatch.setenv("ARTEMIS_ADB_ENDPOINT_ID", "original-endpoint")
+    keys = ["ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"]
+    before = {key: os.environ.get(key) for key in keys}
+    scoped = pytest.MonkeyPatch()
+    try:
+        local_environment.__wrapped__(scoped, tmp_path)
+        AdbServerConnectionManager._activate(AdbEndpoint.create("127.0.0.1", 15037))
+    finally:
+        scoped.undo()
+    assert {key: os.environ.get(key) for key in keys} == before

@@ -61,6 +61,18 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(socket, "getaddrinfo", no_network)
     monkeypatch.setattr(urllib.request, "urlopen", no_network)
 
+    # Resolve all default keys inside this test and fail before any external key I/O.
+    monkeypatch.setenv("ADB_VENDOR_KEYS", str(tmp_path / "adbkey"))
+    original_key_paths = adb_keys.get_adb_key_paths
+
+    def guarded_key_paths():
+        paths = original_key_paths()
+        if any(not path.resolve().is_relative_to(tmp_path.resolve()) for path in paths):
+            pytest.fail(f"ADB key paths outside tmp_path: {paths!r}")
+        return paths
+
+    monkeypatch.setattr(adb_keys, "get_adb_key_paths", guarded_key_paths)
+
     for key, value in LOCAL_ENV.items():
         monkeypatch.setenv(key, value)
     for key in (
@@ -825,3 +837,33 @@ def test_fixture_rejects_real_network(kind):
                 if kind == "create_connection"
                 else "http://127.0.0.1:8000/api/status"
             )
+
+
+@pytest.mark.parametrize("location", ["inside", "outside"])
+def test_adb_key_path_guard_confines_resolution(monkeypatch, tmp_path, location):
+    if location == "inside":
+        assert all(
+            path.resolve().is_relative_to(tmp_path.resolve())
+            for path in adb_keys.get_adb_key_paths()
+        )
+    else:
+        monkeypatch.setenv("ADB_VENDOR_KEYS", str(tmp_path.parent / "outside-adbkey"))
+        with pytest.raises(pytest.fail.Exception, match="ADB key paths outside tmp_path"):
+            adb_keys.get_adb_key_paths()
+
+
+def test_endpoint_activation_fixture_restores_every_environment_key(monkeypatch, tmp_path):
+    import os
+    from artemis.core.diagnostics.adb_server_connection import AdbServerConnectionManager
+    from artemis.runtime.adb_endpoint import AdbEndpoint
+
+    monkeypatch.setenv("ARTEMIS_ADB_ENDPOINT_ID", "original-endpoint")
+    keys = ["ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"]
+    before = {key: os.environ.get(key) for key in keys}
+    scoped = pytest.MonkeyPatch()
+    try:
+        isolated.__wrapped__(scoped, tmp_path)
+        AdbServerConnectionManager._activate(AdbEndpoint.create("127.0.0.1", 15037))
+    finally:
+        scoped.undo()
+    assert {key: os.environ.get(key) for key in keys} == before

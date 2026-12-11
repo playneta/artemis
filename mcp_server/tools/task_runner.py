@@ -296,9 +296,6 @@ def mobile_run_task(
           `"pro"` (3-turn ReAct), `"ultra"` (deep pixel reasoning; slowest).
           Ignored for Flash.
     """
-    if require_serial_enabled():
-        device_serial = require_device_serial(device_serial)
-
     # 0. Validate and normalize model
     if model.lower() not in ("flash", "pro"):
         raise ValueError(f"Invalid model '{model}'. Must be either 'Flash' or 'Pro'.")
@@ -306,6 +303,9 @@ def mobile_run_task(
     # 0b. Validate the Pro tuning knobs before any trace exists so a typo is a
     # plain tool error rather than a failed trace on disk.
     verification_level, explorer_mode = _normalize_pro_tuning(verification_level, explorer_mode)
+
+    if require_serial_enabled():
+        device_serial = require_device_serial(device_serial)
 
     # 1. Generate a unique trace_id
     trace_id = str(uuid.uuid4())

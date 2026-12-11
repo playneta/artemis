@@ -38,8 +38,9 @@ from artemis.core.diagnostics.schema import (
 
 
 @pytest.mark.asyncio
-async def test_readiness_engine_run_all():
+async def test_readiness_engine_run_all(monkeypatch, tmp_path):
     """Verify that ReadinessEngine aggregates probes and builds structured report."""
+    monkeypatch.setenv("ADB_VENDOR_KEYS", str(tmp_path / "adbkey"))
     engine = ReadinessEngine()
     report: SystemReadinessReport = await engine.run_all()
 
@@ -101,8 +102,9 @@ async def test_vision_ocr_probe_structure():
 
 
 @pytest.mark.asyncio
-async def test_adb_probe_structure():
+async def test_adb_probe_structure(monkeypatch, tmp_path):
     """Verify AdbDeviceProbe returns correct category, blocker status, and schema."""
+    monkeypatch.setenv("ADB_VENDOR_KEYS", str(tmp_path / "adbkey"))
     probe = AdbDeviceProbe()
     assert probe.probe_id == "android_adb"
     assert probe.category == ProbeCategory.DEVICE
@@ -329,8 +331,9 @@ async def test_submission_probe_falls_back_to_unlocked_device(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_adb_probe_prefers_unlocked_device_when_one_is_locked(monkeypatch):
+async def test_adb_probe_prefers_unlocked_device_when_one_is_locked(monkeypatch, tmp_path):
     """When multiple ready devices exist, probe() should pick the unlocked one as active."""
+    monkeypatch.setenv("ADB_VENDOR_KEYS", str(tmp_path / "adbkey"))
     from artemis.core.diagnostics.schema import DeviceInfo
 
     probe = AdbDeviceProbe()

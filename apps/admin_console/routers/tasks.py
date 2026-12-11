@@ -73,6 +73,18 @@ async def get_task_catalog():
 
 @router.post("/api/run")
 async def run_task(request: RunRequest):
+    incoming_goals = []
+    if request.goals:
+        incoming_goals = request.goals
+    elif request.goal:
+        incoming_goals = [request.goal]
+
+    if not incoming_goals:
+        raise HTTPException(
+            status_code=400,
+            detail="Either 'goal' or 'goals' list must be provided.",
+        )
+
     if require_serial_enabled():
         try:
             request.device_serial = require_device_serial(request.device_serial)
@@ -85,17 +97,6 @@ async def run_task(request: RunRequest):
                 "enqueued_count": 0,
                 "total_queued": len(state.queue_tasks),
             }
-    incoming_goals = []
-    if request.goals:
-        incoming_goals = request.goals
-    elif request.goal:
-        incoming_goals = [request.goal]
-
-    if not incoming_goals:
-        raise HTTPException(
-            status_code=400,
-            detail="Either 'goal' or 'goals' list must be provided.",
-        )
 
     # Idempotent SDK retries must never re-run device readiness checks. A task
     # can hold the device while its admission response is lost in transit; in

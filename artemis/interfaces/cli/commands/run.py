@@ -317,7 +317,10 @@ def run_command(
             else device_serial
         )
     except ValueError as exc:
-        console.print(f"[bold red]✖ Task rejected[/bold red]: {exc}")
+        try:
+            console.print(f"[bold red]✖ Task rejected[/bold red]: {exc}")
+        except Exception as print_error:
+            logger.debug(f"Could not print task rejection: {print_error}")
         raise SystemExit(1) from None
 
     is_worker = (
@@ -362,8 +365,11 @@ def run_command(
                     and resp.get("reason") == SERIAL_REQUIRED_REASON
                 ):
                     error = resp.get("error") or "Task rejected by Artemis Daemon."
-                    console.print(f"[bold red]✖ Task rejected[/bold red]: {error}")
-                    raise SystemExit(1)
+                    try:
+                        console.print(f"[bold red]✖ Task rejected[/bold red]: {error}")
+                    except Exception as print_error:
+                        logger.debug(f"Could not print task rejection: {print_error}")
+                    raise SystemExit(1) from None
                 if resp and resp.get("tasks"):
                     console.print(
                         f"[bold green]✓[/bold green] Task scheduled in unified queue (Session: [cyan]{target_sid}[/cyan])"

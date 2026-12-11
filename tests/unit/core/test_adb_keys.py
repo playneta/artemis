@@ -18,9 +18,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from artemis.core.diagnostics import adb_keys
 from artemis.core.diagnostics.adb_keys import (
     AdbKeyStatus,
-    get_adb_key_paths,
     heal_adb_keys,
     inspect_adb_keys,
 )
@@ -29,9 +29,11 @@ from artemis.core.diagnostics.probes.adb_probe import AdbDeviceProbe
 from artemis.core.diagnostics.schema import DeviceInfo, ProbeStatus
 
 
-def test_get_adb_key_paths_default():
+def test_get_adb_key_paths_default(monkeypatch, tmp_path):
     """Verify default ADB key paths are under ~/.android."""
-    priv, pub = get_adb_key_paths()
+    monkeypatch.delenv("ADB_VENDOR_KEYS", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    priv, pub = adb_keys.get_adb_key_paths()
     assert priv.name == "adbkey"
     assert pub.name == "adbkey.pub"
     assert ".android" in str(priv)
@@ -42,7 +44,7 @@ def test_get_adb_key_paths_custom_env(monkeypatch, tmp_path):
     custom_key = tmp_path / "custom_adbkey"
     monkeypatch.setenv("ADB_VENDOR_KEYS", str(custom_key))
 
-    priv, pub = get_adb_key_paths()
+    priv, pub = adb_keys.get_adb_key_paths()
     assert priv == custom_key
     assert pub == Path(f"{custom_key}.pub")
 
@@ -182,3 +184,16 @@ async def test_readiness_engine_heal_adb_keys():
         res = await engine.heal_adb_keys()
         assert res["success"] is True
         assert res["repaired"] is True
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_adb_key_fixture_confines_paths(monkeypatch, tmp_path, external):
+    if external:
+        monkeypatch.setenv("ADB_VENDOR_KEYS", str(tmp_path.parent / "outside-adbkey"))
+        with pytest.raises(pytest.fail.Exception, match="ADB key paths outside tmp_path"):
+            adb_keys.get_adb_key_paths()
+    else:
+        assert all(
+            path.resolve().is_relative_to(tmp_path.resolve())
+            for path in adb_keys.get_adb_key_paths()
+        )

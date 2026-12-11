@@ -188,7 +188,15 @@ def local_adb_server_control_allowed() -> bool:
         os.environ.get(name, str(DEFAULT_ADB_PORT)) != str(DEFAULT_ADB_PORT)
         for name in ("ANDROID_ADB_SERVER_PORT", "ADB_PORT")
     )
-    return not remote and current_adb_endpoint().is_local_default
+    try:
+        # Validate a configured zero port too: current_adb_endpoint treats it as unset.
+        AdbEndpoint.create(
+            str(settings.ADB_HOST or DEFAULT_ADB_HOST),
+            int(settings.ADB_PORT if settings.ADB_PORT is not None else DEFAULT_ADB_PORT),
+        )
+        return not remote and current_adb_endpoint().is_local_default
+    except ValueError:  # Includes InvalidAdbEndpoint from malformed .env settings.
+        return False
 
 
 def adb_command(arguments: Sequence[str]) -> list[str]:
