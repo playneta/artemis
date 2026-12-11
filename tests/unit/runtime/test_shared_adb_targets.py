@@ -112,6 +112,7 @@ def local_environment(monkeypatch, tmp_path):
         "ARTEMIS_DEVICE_ID",
         "ARTEMIS_ADB_ENDPOINT_ID",
     ]:
+        monkeypatch.setenv(key, os.environ.get(key, ""))
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(settings, "ADB_HOST", "127.0.0.1")
     monkeypatch.setattr(settings, "ADB_PORT", 5037)
@@ -1058,18 +1059,64 @@ def test_adb_key_path_guard_confines_resolution(monkeypatch, tmp_path, location)
             adb_keys.get_adb_key_paths()
 
 
-def test_endpoint_activation_fixture_restores_every_environment_key(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "key", ["ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"]
+)
+@pytest.mark.parametrize("initially_absent", [False, True])
+def test_endpoint_activation_fixture_restores_every_environment_key(
+    monkeypatch, tmp_path, key, initially_absent
+):
     import os
     from artemis.core.diagnostics.adb_server_connection import AdbServerConnectionManager
     from artemis.runtime.adb_endpoint import AdbEndpoint
 
-    monkeypatch.setenv("ARTEMIS_ADB_ENDPOINT_ID", "original-endpoint")
+    monkeypatch.setenv(key, "original-endpoint")
+    if initially_absent:
+        monkeypatch.delenv(key)
     keys = ["ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"]
-    before = {key: os.environ.get(key) for key in keys}
-    scoped = pytest.MonkeyPatch()
-    try:
+    before = {name: os.environ.get(name) for name in keys}
+    with pytest.MonkeyPatch.context() as scoped:
         local_environment.__wrapped__(scoped, tmp_path)
         AdbServerConnectionManager._activate(AdbEndpoint.create("127.0.0.1", 15037))
-    finally:
-        scoped.undo()
-    assert {key: os.environ.get(key) for key in keys} == before
+    assert {name: os.environ.get(name) for name in keys} == before
+    if initially_absent:
+        assert key not in os.environ
+
+
+@pytest.mark.parametrize(
+    "key", ["ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"]
+)
+@pytest.mark.parametrize("initially_absent", [False, True])
+def test_common_adb_fixture_restores_endpoint_environment(
+    monkeypatch, tmp_path, request, key, initially_absent
+):
+    monkeypatch.setenv(key, "original-endpoint")
+    if initially_absent:
+        monkeypatch.delenv(key)
+    keys = ["ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"]
+    before = {name: os.environ.get(name) for name in keys}
+    fixture = request._get_active_fixturedef("_isolate_adb_keys").func
+    with pytest.MonkeyPatch.context() as scoped:
+        fixture(scoped, tmp_path)
+        AdbEndpoint.create("127.0.0.1", 15037).apply_to_environment()
+    assert {name: os.environ.get(name) for name in keys} == before
+    if initially_absent:
+        assert key not in os.environ
+
+
+@pytest.mark.parametrize("key", ["ARTEMIS_DAEMON_PORT", "ARTEMIS_IPC_PORT"])
+@pytest.mark.parametrize("initially_absent", [False, True])
+def test_common_daemon_fixture_restores_missing_and_present_keys(
+    monkeypatch, request, key, initially_absent
+):
+    monkeypatch.setenv(key, "8007")
+    if initially_absent:
+        monkeypatch.delenv(key)
+    before = os.environ.get(key)
+    fixture = request._get_active_fixturedef("_isolate_daemon_environment").func
+    with pytest.MonkeyPatch.context() as scoped:
+        fixture(scoped)
+        os.environ[key] = "8008"
+    assert os.environ.get(key) == before
+    if initially_absent:
+        assert key not in os.environ

@@ -73,6 +73,7 @@ def isolated(monkeypatch, tmp_path):
         "ARTEMIS_CLOUD_MODE",
         "ARTEMIS_ADB_ENDPOINT_ID",
     ]:
+        monkeypatch.setenv(key, os.environ.get(key, ""))
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(settings, "ADB_HOST", "127.0.0.1")
     monkeypatch.setattr(settings, "ADB_PORT", 5037)
@@ -1644,20 +1645,27 @@ def test_adb_key_path_guard_confines_resolution(monkeypatch, tmp_path, location)
             adb_keys.get_adb_key_paths()
 
 
-def test_endpoint_activation_fixture_restores_every_environment_key(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "key", ["ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"]
+)
+@pytest.mark.parametrize("initially_absent", [False, True])
+def test_endpoint_activation_fixture_restores_every_environment_key(
+    monkeypatch, tmp_path, key, initially_absent
+):
     from artemis.core.diagnostics.adb_server_connection import AdbServerConnectionManager
     from artemis.runtime.adb_endpoint import AdbEndpoint
 
-    monkeypatch.setenv("ARTEMIS_ADB_ENDPOINT_ID", "original-endpoint")
+    monkeypatch.setenv(key, "original-endpoint")
+    if initially_absent:
+        monkeypatch.delenv(key)
     keys = ["ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"]
-    before = {key: os.environ.get(key) for key in keys}
-    scoped = pytest.MonkeyPatch()
-    try:
+    before = {name: os.environ.get(name) for name in keys}
+    with pytest.MonkeyPatch.context() as scoped:
         isolated.__wrapped__(scoped, tmp_path)
         AdbServerConnectionManager._activate(AdbEndpoint.create("127.0.0.1", 15037))
-    finally:
-        scoped.undo()
-    assert {key: os.environ.get(key) for key in keys} == before
+    assert {name: os.environ.get(name) for name in keys} == before
+    if initially_absent:
+        assert key not in os.environ
 
 
 @pytest.mark.asyncio
@@ -1822,8 +1830,9 @@ async def test_doctor_remote_key_skip_reaches_neutral_output(monkeypatch):
 @pytest.mark.parametrize("client", ["run", "batch"])
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("print_failure", ["exception", "interrupt", "exit"])
+@pytest.mark.parametrize("logger_failure", [False, True])
 def test_cli_policy_exit_survives_rejection_print_failure(
-    monkeypatch, client, strict, print_failure
+    monkeypatch, client, strict, print_failure, logger_failure
 ):
     module = importlib.import_module(f"artemis.interfaces.cli.commands.{client}")
     if strict:
@@ -1839,10 +1848,15 @@ def test_cli_policy_exit_survives_rejection_print_failure(
         if "Task rejected" in str(message):
             raise error
 
+    def debug_message(message, *args, **kwargs):
+        if logger_failure and "Could not print task rejection" in str(message):
+            raise RuntimeError("rejection logger failed")
+
     submit = "submit_task_to_daemon" if client == "run" else "submit_batch_to_daemon"
     execute = "execute_task" if client == "run" else "run_batch_tasks"
     with (
         patch.object(module.Console, "print", print_message),
+        patch.object(module.logger, "debug", side_effect=debug_message) as debug,
         patch("artemis.runtime.ensure_daemon_running", return_value=(True, "http://unused")),
         patch(
             f"artemis.runtime.{submit}",
@@ -1863,10 +1877,15 @@ def test_cli_policy_exit_survives_rejection_print_failure(
     else:
         assert failure.value is error
     local.assert_not_called()
+    if logger_failure:
+        debug.assert_not_called()
 
 
 @pytest.mark.parametrize("print_failure", ["exception", "interrupt", "exit"])
-def test_cli_missing_serial_exit_survives_policy_print_failure(monkeypatch, print_failure):
+@pytest.mark.parametrize("logger_failure", [False, True])
+def test_cli_missing_serial_exit_survives_policy_print_failure(
+    monkeypatch, print_failure, logger_failure
+):
     from artemis.interfaces.cli.commands import run
 
     monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
@@ -1878,6 +1897,11 @@ def test_cli_missing_serial_exit_survives_policy_print_failure(monkeypatch, prin
     with (
         patch.object(run, "ensure_video_recording_available"),
         patch.object(run.Console, "print", side_effect=error),
+        patch.object(
+            run.logger,
+            "debug",
+            side_effect=RuntimeError("rejection logger failed") if logger_failure else None,
+        ) as debug,
         patch("artemis.runtime.ensure_daemon_running") as daemon,
         patch.object(run, "execute_task", new_callable=AsyncMock) as local,
     ):
@@ -1889,6 +1913,8 @@ def test_cli_missing_serial_exit_survives_policy_print_failure(monkeypatch, prin
         assert failure.value is error
     daemon.assert_not_called()
     local.assert_not_called()
+    if logger_failure:
+        debug.assert_not_called()
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@ import asyncio
 import socket
 import urllib.request
 import importlib
+import os
 import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -83,6 +84,7 @@ def isolated(monkeypatch, tmp_path):
         "ARTEMIS_CLOUD_MODE",
         "ARTEMIS_ADB_ENDPOINT_ID",
     ):
+        monkeypatch.setenv(key, os.environ.get(key, ""))
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(settings, "ADB_HOST", "127.0.0.1")
     monkeypatch.setattr(settings, "ADB_PORT", 5037)
@@ -852,18 +854,25 @@ def test_adb_key_path_guard_confines_resolution(monkeypatch, tmp_path, location)
             adb_keys.get_adb_key_paths()
 
 
-def test_endpoint_activation_fixture_restores_every_environment_key(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "key", ["ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"]
+)
+@pytest.mark.parametrize("initially_absent", [False, True])
+def test_endpoint_activation_fixture_restores_every_environment_key(
+    monkeypatch, tmp_path, key, initially_absent
+):
     import os
     from artemis.core.diagnostics.adb_server_connection import AdbServerConnectionManager
     from artemis.runtime.adb_endpoint import AdbEndpoint
 
-    monkeypatch.setenv("ARTEMIS_ADB_ENDPOINT_ID", "original-endpoint")
+    monkeypatch.setenv(key, "original-endpoint")
+    if initially_absent:
+        monkeypatch.delenv(key)
     keys = ["ADB_HOST", "ADB_PORT", "ADB_SERVER_SOCKET", "ARTEMIS_ADB_ENDPOINT_ID"]
-    before = {key: os.environ.get(key) for key in keys}
-    scoped = pytest.MonkeyPatch()
-    try:
+    before = {name: os.environ.get(name) for name in keys}
+    with pytest.MonkeyPatch.context() as scoped:
         isolated.__wrapped__(scoped, tmp_path)
         AdbServerConnectionManager._activate(AdbEndpoint.create("127.0.0.1", 15037))
-    finally:
-        scoped.undo()
-    assert {key: os.environ.get(key) for key in keys} == before
+    assert {name: os.environ.get(name) for name in keys} == before
+    if initially_absent:
+        assert key not in os.environ

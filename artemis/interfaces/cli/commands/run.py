@@ -319,8 +319,8 @@ def run_command(
     except ValueError as exc:
         try:
             console.print(f"[bold red]✖ Task rejected[/bold red]: {exc}")
-        except Exception as print_error:
-            logger.debug(f"Could not print task rejection: {print_error}")
+        except Exception:
+            raise SystemExit(1) from None
         raise SystemExit(1) from None
 
     is_worker = (
@@ -367,8 +367,8 @@ def run_command(
                     error = resp.get("error") or "Task rejected by Artemis Daemon."
                     try:
                         console.print(f"[bold red]✖ Task rejected[/bold red]: {error}")
-                    except Exception as print_error:
-                        logger.debug(f"Could not print task rejection: {print_error}")
+                    except Exception:
+                        raise SystemExit(1) from None
                     raise SystemExit(1) from None
                 if resp and resp.get("tasks"):
                     console.print(
