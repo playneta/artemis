@@ -254,3 +254,19 @@ def test_client_wait_covers_the_whole_api_run_adb_budget():
     run_budget = DevicePool.COLD_QUERY_TIMEOUT + probe_budget + DevicePool.HOT_QUERY_TIMEOUT
     assert run_budget == 22.0
     assert run_budget < daemon_client.SUBMIT_TIMEOUT_REQUIRE_SERIAL_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [(None, 15.0), ("1", 30.0)],
+)
+def test_submit_batch_to_daemon_wait_follows_serial_policy(monkeypatch, env, expected):
+    from artemis.runtime.daemon_client import submit_batch_to_daemon
+
+    if env is None:
+        monkeypatch.delenv("ARTEMIS_REQUIRE_SERIAL", raising=False)
+    else:
+        monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", env)
+    with patch("urllib.request.urlopen", return_value=_daemon_ok_response(b"{}")) as urlopen:
+        submit_batch_to_daemon(["a", "b", "c"], device_serial="pixel-8")
+    assert urlopen.call_args.kwargs["timeout"] == expected

@@ -558,3 +558,32 @@ async def test_submission_probe_adb_limit_follows_serial_policy(monkeypatch, env
     assert result.summary == "Connected"
     assert seen_limits == [expected]
     get_lock_state.assert_awaited_once_with("adb", "device-1", timeout_seconds=expected)
+
+
+@pytest.mark.asyncio
+async def test_required_serial_probe_never_scans_other_devices(monkeypatch):
+    """A locked target must not make the probe walk the farm's other slots."""
+    from artemis.core.diagnostics.probes.adb_probe import SUBMISSION_ADB_CALLS_MAX
+
+    monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
+    monkeypatch.setattr(
+        "artemis.core.diagnostics.probes.adb_probe.toolchain.resolve",
+        lambda name: "adb",
+    )
+    serials = [f"emu-{n}" for n in range(5)]
+    probe = AdbDeviceProbe()
+    get_states = AsyncMock(return_value=[(s, "device") for s in serials])
+    lock_calls: list[str] = []
+
+    async def locked(adb_path, serial, timeout_seconds):
+        lock_calls.append(serial)
+        return True
+
+    monkeypatch.setattr(probe, "_get_device_states", get_states)
+    monkeypatch.setattr(probe, "_get_device_lock_state", locked)
+
+    result = await probe.probe_submission_readiness(target_serial="emu-3")
+
+    assert result.summary == "Device Locked"
+    assert set(lock_calls) == {"emu-3"}
+    assert get_states.await_count + len(lock_calls) <= SUBMISSION_ADB_CALLS_MAX

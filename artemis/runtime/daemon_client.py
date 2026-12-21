@@ -389,13 +389,17 @@ def submit_batch_to_daemon(
     verification_level: str | None = None,
     explorer_mode: str | None = None,
     base_url: str | None = None,
-    timeout: float = 15.0,
+    timeout: float | None = None,
 ) -> dict[str, Any] | None:
     """Submit a batch of goals to the running Daemon.
 
     ``verification_level`` / ``explorer_mode`` apply to every goal of the batch
-    (see :func:`submit_task_to_daemon`).
+    (see :func:`submit_task_to_daemon`). One request means one serial check and
+    one probe whatever the number of goals, so ``timeout`` defaults to the same
+    :func:`submit_timeout`.
     """
+    if timeout is None:
+        timeout = submit_timeout()
     url = f"{base_url or _daemon_base_url()}/api/run"
     payload = {
         "goals": goals,
