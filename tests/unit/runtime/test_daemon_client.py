@@ -221,52 +221,55 @@ def test_stop_task_on_daemon():
         assert stop_task_on_daemon("non-existent-sess") is False
 
 
-@pytest.mark.parametrize(
-    ("env", "expected"),
-    [(None, 15.0), ("1", 30.0)],
-)
-def test_submit_task_to_daemon_wait_follows_serial_policy(monkeypatch, env, expected):
-    if env is None:
-        monkeypatch.delenv("ARTEMIS_REQUIRE_SERIAL", raising=False)
-    else:
-        monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", env)
-    with patch("urllib.request.urlopen", return_value=_daemon_ok_response(b"{}")) as urlopen:
-        submit_task_to_daemon("goal", device_serial="pixel-8")
-    assert urlopen.call_args.kwargs["timeout"] == expected
-
-
-def test_submit_task_to_daemon_explicit_timeout_wins(monkeypatch):
-    monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
-    with patch("urllib.request.urlopen", return_value=_daemon_ok_response(b"{}")) as urlopen:
-        submit_task_to_daemon("goal", device_serial="pixel-8", timeout=5.0)
-    assert urlopen.call_args.kwargs["timeout"] == 5.0
-
-
-def test_client_wait_covers_the_whole_api_run_adb_budget():
-    """/api/run: serial validation (cold), submission probe, re-validation (hot)."""
-    from artemis.core.diagnostics.probes import adb_probe
-    from artemis.runtime import daemon_client
-    from artemis.runtime.device_pool import DevicePool
-
-    probe_budget = (
-        adb_probe.SUBMISSION_ADB_CALLS_MAX * adb_probe.SUBMISSION_ADB_TIMEOUT_REQUIRE_SERIAL_SECONDS
-    )
-    run_budget = DevicePool.COLD_QUERY_TIMEOUT + probe_budget + DevicePool.HOT_QUERY_TIMEOUT
-    assert run_budget == 22.0
-    assert run_budget < daemon_client.SUBMIT_TIMEOUT_REQUIRE_SERIAL_SECONDS
-
-
-@pytest.mark.parametrize(
-    ("env", "expected"),
-    [(None, 15.0), ("1", 30.0)],
-)
-def test_submit_batch_to_daemon_wait_follows_serial_policy(monkeypatch, env, expected):
+def _submit_both(monkeypatch, env, serial, **kwargs):
+    """Return the urlopen timeouts of a single and a batch submission."""
     from artemis.runtime.daemon_client import submit_batch_to_daemon
 
     if env is None:
         monkeypatch.delenv("ARTEMIS_REQUIRE_SERIAL", raising=False)
     else:
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", env)
-    with patch("urllib.request.urlopen", return_value=_daemon_ok_response(b"{}")) as urlopen:
-        submit_batch_to_daemon(["a", "b", "c"], device_serial="pixel-8")
-    assert urlopen.call_args.kwargs["timeout"] == expected
+    seen = []
+    for call in (
+        lambda: submit_task_to_daemon("goal", device_serial=serial, **kwargs),
+        lambda: submit_batch_to_daemon(["a", "b"], device_serial=serial, **kwargs),
+    ):
+        with patch("urllib.request.urlopen", return_value=_daemon_ok_response(b"{}")) as urlopen:
+            call()
+        seen.append(urlopen.call_args.kwargs["timeout"])
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("env", "serial", "expected"),
+    [
+        (None, None, 15.0),
+        (None, "pixel-8", 30.0),  # the daemon may be strict even if this client is not
+        ("1", None, 30.0),
+        ("1", "pixel-8", 30.0),
+    ],
+)
+def test_submit_wait_follows_serial_policy_and_explicit_serial(monkeypatch, env, serial, expected):
+    assert _submit_both(monkeypatch, env, serial) == [expected, expected]
+
+
+@pytest.mark.parametrize("env", [None, "1"])
+def test_submit_explicit_timeout_wins_for_single_and_batch(monkeypatch, env):
+    assert _submit_both(monkeypatch, env, "pixel-8", timeout=5.0) == [5.0, 5.0]
+
+
+def test_client_wait_covers_the_whole_api_run_adb_budget(monkeypatch):
+    """/api/run: serial validation (cold), submission probe, re-validation (hot, strict)."""
+    from artemis.core.diagnostics.probes import adb_probe
+    from artemis.runtime import daemon_client
+    from artemis.runtime.device_pool import DevicePool
+
+    monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
+    pool = DevicePool()
+    pool._warmed = True
+    # A warmed pool must not cut adb off earlier than the probe allows.
+    assert pool._current_query_timeout() >= adb_probe.submission_adb_timeout()
+    probe_budget = adb_probe.SUBMISSION_ADB_CALLS_MAX * adb_probe.submission_adb_timeout()
+    run_budget = DevicePool.COLD_QUERY_TIMEOUT + probe_budget + pool._current_query_timeout()
+    assert run_budget == 24.0
+    assert run_budget < daemon_client.submit_timeout()

@@ -560,9 +560,15 @@ async def test_submission_probe_adb_limit_follows_serial_policy(monkeypatch, env
     get_lock_state.assert_awaited_once_with("adb", "device-1", timeout_seconds=expected)
 
 
+@pytest.mark.parametrize(
+    ("lock_result", "summary", "lock_samples"),
+    [(True, "Device Locked", 2), (None, "Lock State Unknown", 1)],
+)
 @pytest.mark.asyncio
-async def test_required_serial_probe_never_scans_other_devices(monkeypatch):
-    """A locked target must not make the probe walk the farm's other slots."""
+async def test_required_serial_probe_never_scans_other_devices(
+    monkeypatch, lock_result, summary, lock_samples
+):
+    """A locked or unknown target must not make the probe walk the farm's other slots."""
     from artemis.core.diagnostics.probes.adb_probe import SUBMISSION_ADB_CALLS_MAX
 
     monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
@@ -575,15 +581,87 @@ async def test_required_serial_probe_never_scans_other_devices(monkeypatch):
     get_states = AsyncMock(return_value=[(s, "device") for s in serials])
     lock_calls: list[str] = []
 
-    async def locked(adb_path, serial, timeout_seconds):
+    async def sample(adb_path, serial, timeout_seconds):
         lock_calls.append(serial)
-        return True
+        return lock_result
 
     monkeypatch.setattr(probe, "_get_device_states", get_states)
-    monkeypatch.setattr(probe, "_get_device_lock_state", locked)
+    monkeypatch.setattr(probe, "_get_device_lock_state", sample)
 
     result = await probe.probe_submission_readiness(target_serial="emu-3")
 
-    assert result.summary == "Device Locked"
-    assert set(lock_calls) == {"emu-3"}
+    assert result.summary == summary
+    assert lock_calls == ["emu-3"] * lock_samples
     assert get_states.await_count + len(lock_calls) <= SUBMISSION_ADB_CALLS_MAX
+
+
+@pytest.mark.parametrize(
+    ("policy_output", "summary", "adb_processes"),
+    [
+        # device list + two samples (first and confirming) x two dumpsys
+        ("KeyguardServiceDelegate\n  showing=true\n", "Device Locked", 5),
+        # unknown state is not confirmed: device list + one sample x two dumpsys
+        ("", "Lock State Unknown", 3),
+    ],
+)
+@pytest.mark.asyncio
+async def test_required_serial_probe_limits_every_adb_process(
+    monkeypatch, policy_output, summary, adb_processes
+):
+    """Every adb process of every sample gets the 4 s limit; one sample runs its two
+    dumpsys concurrently (sequential ones would double the probe's worst case)."""
+    from artemis.core.diagnostics.probes.adb_probe import (
+        SUBMISSION_ADB_CALLS_MAX,
+        SUBMISSION_ADB_TIMEOUT_REQUIRE_SERIAL_SECONDS,
+    )
+
+    monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
+    monkeypatch.setattr(
+        "artemis.core.diagnostics.probes.adb_probe.toolchain.resolve",
+        lambda name: "adb",
+    )
+    real_wait_for = asyncio.wait_for
+    limits: list[float] = []
+    started: list[tuple[str, ...]] = []
+    sample_ready: dict[int, asyncio.Event] = {}
+
+    class FakeProc:
+        returncode = 0
+
+        def __init__(self, args):
+            self.args = args
+
+        def kill(self):
+            # A killed process must not block the reaping communicate() call.
+            for event in sample_ready.values():
+                event.set()
+
+        async def communicate(self):
+            if "devices" in self.args:
+                return b"List of devices attached\nemu-1\tdevice\n", b""
+            index = len([a for a in started if "dumpsys" in a]) - 1
+            event = sample_ready.setdefault(index // 2, asyncio.Event())
+            if index % 2:
+                event.set()
+            else:
+                # Blocks until the sample's second dumpsys has started.
+                await event.wait()
+            return (policy_output if "window" in self.args else "").encode(), b""
+
+    async def fake_exec(*args, **kwargs):
+        started.append(args)
+        return FakeProc(args)
+
+    async def fake_wait_for(awaitable, timeout):
+        limits.append(timeout)
+        return await real_wait_for(awaitable, timeout=1)
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("asyncio.wait_for", fake_wait_for)
+
+    result = await AdbDeviceProbe().probe_submission_readiness(target_serial="emu-1")
+
+    assert result.summary == summary
+    assert len(started) == adb_processes
+    assert limits == [SUBMISSION_ADB_TIMEOUT_REQUIRE_SERIAL_SECONDS] * adb_processes
+    assert 1 + (adb_processes - 1) // 2 <= SUBMISSION_ADB_CALLS_MAX

@@ -232,18 +232,18 @@ def ensure_daemon_running(
 
 
 SUBMIT_TIMEOUT_SECONDS = 15.0
-# /api/run may spend up to ~22 s on adb checks (serial validation, submission
+# /api/run may spend up to ~24 s on adb checks (serial validation, submission
 # probe, re-validation); a shorter wait reports a rejection although the daemon
-# enqueues the task later. See tests for the budget arithmetic.
+# enqueues the task later. Strictness is a property of the daemon, not of this
+# client, so an explicit serial selects the long wait too. See tests for the
+# budget arithmetic.
 SUBMIT_TIMEOUT_REQUIRE_SERIAL_SECONDS = 30.0
 
 
-def submit_timeout() -> float:
-    return (
-        SUBMIT_TIMEOUT_REQUIRE_SERIAL_SECONDS
-        if require_serial_enabled()
-        else SUBMIT_TIMEOUT_SECONDS
-    )
+def submit_timeout(device_serial: str | None = None) -> float:
+    if require_serial_enabled() or device_serial:
+        return SUBMIT_TIMEOUT_REQUIRE_SERIAL_SECONDS
+    return SUBMIT_TIMEOUT_SECONDS
 
 
 def submit_task_to_daemon(
@@ -265,7 +265,7 @@ def submit_task_to_daemon(
 ) -> dict[str, Any] | None:
     """Submit a task to the running Daemon via REST API.
 
-    ``timeout`` defaults to :func:`submit_timeout`.
+    ``timeout`` defaults to :func:`submit_timeout` for ``device_serial``.
 
     ``verification_level`` ('off' | 'final' | 'checkpoints' | 'strict') and
     ``explorer_mode`` ('flash' | 'pro' | 'ultra') are the Pro-profile tuning
@@ -274,7 +274,7 @@ def submit_task_to_daemon(
     Returns the response JSON dict if successfully enqueued, or None on error.
     """
     if timeout is None:
-        timeout = submit_timeout()
+        timeout = submit_timeout(device_serial)
     url = f"{base_url or _daemon_base_url()}/api/run"
     payload = {
         "goal": goal,
@@ -394,12 +394,12 @@ def submit_batch_to_daemon(
     """Submit a batch of goals to the running Daemon.
 
     ``verification_level`` / ``explorer_mode`` apply to every goal of the batch
-    (see :func:`submit_task_to_daemon`). One request means one serial check and
-    one probe whatever the number of goals, so ``timeout`` defaults to the same
-    :func:`submit_timeout`.
+    (see :func:`submit_task_to_daemon`). One request means one probe and the same
+    serial checks whatever the number of goals, so ``timeout`` defaults to the
+    same :func:`submit_timeout`.
     """
     if timeout is None:
-        timeout = submit_timeout()
+        timeout = submit_timeout(device_serial)
     url = f"{base_url or _daemon_base_url()}/api/run"
     payload = {
         "goals": goals,
