@@ -697,15 +697,16 @@ async def test_explicit_locked_device_is_not_replaced_by_unlocked_neighbour(monk
     assert result.metadata["active_device"]["serial"] == "phone-A"
 
 
-def _lock_probe_fakes(monkeypatch, outputs, hang):
+def _lock_probe_fakes(monkeypatch, outputs, hang, failing=frozenset(), procs=None):
     """Fake adb: ``outputs`` maps the dumpsys service to its stdout; ``hang`` services never answer."""
 
     class FakeProc:
-        returncode = 0
-
         def __init__(self, service):
             self.service = service
             self.killed = False
+            self.returncode = 1 if service in failing else 0
+            if procs is not None:
+                procs.append(self)
 
         def kill(self):
             self.killed = True
@@ -766,3 +767,60 @@ async def test_hung_adb_devices_is_killed_and_reported_as_unknown(monkeypatch):
 
     assert states is None
     assert killed == [True]
+
+
+@pytest.mark.asyncio
+async def test_lock_probe_treats_a_failed_dumpsys_as_a_missing_signal(monkeypatch):
+    # window policy fails (it alone sees swipe-only lock screens), trust says unlocked
+    _lock_probe_fakes(
+        monkeypatch,
+        {"window": "", "trust": "deviceLocked=false"},
+        hang=set(),
+        failing={"window"},
+    )
+
+    state = await AdbDeviceProbe()._get_device_lock_state("adb", "emu-1", timeout_seconds=0.5)
+
+    assert state is None
+
+
+@pytest.mark.asyncio
+async def test_cancelled_lock_probe_kills_its_adb_processes(monkeypatch):
+    procs = []
+    _lock_probe_fakes(
+        monkeypatch,
+        {"window": "", "trust": ""},
+        hang={"window", "trust"},
+        procs=procs,
+    )
+    task = asyncio.create_task(
+        AdbDeviceProbe()._get_device_lock_state("adb", "emu-1", timeout_seconds=30)
+    )
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert len(procs) == 2 and all(p.killed for p in procs)
+
+
+@pytest.mark.asyncio
+async def test_explicit_device_missing_from_fresh_list_is_not_replaced(monkeypatch):
+    """The pool still listed A, the fresh adb list only has B: B's screen proves nothing."""
+    monkeypatch.delenv("ARTEMIS_REQUIRE_SERIAL", raising=False)
+    monkeypatch.setattr(
+        "artemis.core.diagnostics.probes.adb_probe.toolchain.resolve",
+        lambda name: "adb",
+    )
+    probe = AdbDeviceProbe()
+    monkeypatch.setattr(
+        probe, "_get_device_states", AsyncMock(return_value=[("phone-B", "device")])
+    )
+    lock = AsyncMock(return_value=False)
+    monkeypatch.setattr(probe, "_get_confirmed_device_lock_state", lock)
+
+    result = await probe.probe_submission_readiness(target_serial="phone-A")
+
+    assert result.summary == "Lock State Unknown"
+    assert "active_device" not in result.metadata
+    lock.assert_not_awaited()

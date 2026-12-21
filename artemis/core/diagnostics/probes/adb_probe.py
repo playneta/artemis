@@ -224,10 +224,10 @@ class AdbDeviceProbe(BaseProbe):
     ) -> bool | None:
         """Query Keyguard state without changing or waking the target device."""
 
-        timed_out = False
+        signal_missing = False
 
         async def run_dumpsys(*service_args: str) -> str:
-            nonlocal timed_out
+            nonlocal signal_missing
             proc = await asyncio.create_subprocess_exec(
                 adb_path,
                 "-s",
@@ -241,11 +241,16 @@ class AdbDeviceProbe(BaseProbe):
             try:
                 stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
             except TimeoutError:
-                timed_out = True
+                signal_missing = True
                 proc.kill()
                 await proc.communicate()
                 return ""
+            except asyncio.CancelledError:
+                # The caller gave up (e.g. server shutdown): do not leave adb running.
+                proc.kill()
+                raise
             if proc.returncode != 0:
+                signal_missing = True
                 return ""
             return stdout.decode(errors="replace")
 
@@ -255,9 +260,9 @@ class AdbDeviceProbe(BaseProbe):
                 run_dumpsys("trust"),
             )
             state = self._parse_device_lock_state(policy_output, trust_output)
-            # A missing signal may be the one that says "locked": only a
+            # A missing signal (timeout or failed dumpsys) may be the one that says "locked": only a
             # positive result from the other signal is still conclusive.
-            return state if state is True or not timed_out else None
+            return state if state is True or not signal_missing else None
         except Exception as exc:
             logger.debug(f"Failed to query lock state for {serial}: {exc}")
             return None
@@ -369,6 +374,13 @@ class AdbDeviceProbe(BaseProbe):
                 if len(parts) >= 2:
                     states.append((parts[0], parts[1]))
             return states
+        except asyncio.CancelledError:
+            if proc is not None:
+                try:
+                    proc.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+            raise
         except TimeoutError:
             if proc is not None:
                 # The process may have exited between the timeout and the
@@ -442,6 +454,20 @@ class AdbDeviceProbe(BaseProbe):
                         {"serial": serial, "state": state} for serial, state in device_states
                     ],
                 },
+            )
+
+        if target_serial and target_serial not in ready_serials:
+            # The requested device vanished since the pool was read: another
+            # device's screen state must not stand in for it.
+            return ProbeResult(
+                id=self.probe_id,
+                category=self.category,
+                title="Device / Emulator Connected",
+                status=ProbeStatus.WARN,
+                is_blocker=self.is_blocker,
+                summary="Lock State Unknown",
+                description=f"Device {target_serial!r} is not ready; its lock state was not verified.",
+                metadata={"installed": True, "submission_probe": True},
             )
 
         preferred = (
