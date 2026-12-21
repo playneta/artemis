@@ -273,3 +273,43 @@ def test_client_wait_covers_the_whole_api_run_adb_budget(monkeypatch):
     run_budget = DevicePool.COLD_QUERY_TIMEOUT + probe_budget + pool._current_query_timeout()
     assert run_budget == 24.0
     assert run_budget < daemon_client.submit_timeout()
+
+
+@pytest.mark.parametrize(("env", "answered"), [("1", True), (None, False)])
+@pytest.mark.asyncio
+async def test_warmed_pool_waits_as_long_as_the_probe_when_serial_is_required(
+    monkeypatch, env, answered
+):
+    """The re-validation after the probe must accept an adb that answers within the probe's limit."""
+    import asyncio
+
+    from artemis.runtime.device_pool import DevicePool
+
+    if env is None:
+        monkeypatch.delenv("ARTEMIS_REQUIRE_SERIAL", raising=False)
+    else:
+        monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", env)
+    # Same ratio as 2 s / 3 s / 4 s, scaled down: the adb answers after 0.15 s.
+    monkeypatch.setattr(DevicePool, "HOT_QUERY_TIMEOUT", 0.05)
+    monkeypatch.setattr(DevicePool, "HOT_QUERY_TIMEOUT_REQUIRE_SERIAL", 0.5)
+
+    class SlowAdb:
+        returncode = 0
+
+        def kill(self):
+            pass
+
+        async def communicate(self):
+            await asyncio.sleep(0.15)
+            return b"List of devices attached\nemu-1\tdevice\n", b""
+
+    async def fake_exec(*args, **kwargs):
+        return SlowAdb()
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+    pool = DevicePool(adb_path="adb")
+    pool._warmed = True
+
+    devices = await pool.try_list_devices_async()
+
+    assert (devices is not None) is answered
