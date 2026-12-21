@@ -45,6 +45,22 @@ from third_party.mobile_use.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+# Per-call adb limit of the submission probe. A remote adb server behind a
+# tunnel needs more than the local 1 s; the worst case is three sequential
+# calls (device list, first and confirming lock sample).
+SUBMISSION_ADB_TIMEOUT_SECONDS = 1.0
+SUBMISSION_ADB_TIMEOUT_REQUIRE_SERIAL_SECONDS = 4.0
+SUBMISSION_ADB_CALLS_MAX = 3
+
+
+def submission_adb_timeout() -> float:
+    return (
+        SUBMISSION_ADB_TIMEOUT_REQUIRE_SERIAL_SECONDS
+        if require_serial_enabled()
+        else SUBMISSION_ADB_TIMEOUT_SECONDS
+    )
+
+
 class AdbDeviceProbe(BaseProbe):
     """Deep inspection probe for Android Debug Bridge, connected mobile devices, and local AVD emulators."""
 
@@ -317,13 +333,15 @@ class AdbDeviceProbe(BaseProbe):
     async def _get_device_states(
         self,
         adb_path: str,
-        timeout_seconds: float = 1.0,
+        timeout_seconds: float | None = None,
     ) -> list[tuple[str, str]] | None:
         """Return only ADB serial/state pairs for the submission fast path.
 
         ``None`` means the command could not be completed within the bounded
         submission window. An empty list means ADB responded with no devices.
         """
+        if timeout_seconds is None:
+            timeout_seconds = submission_adb_timeout()
         proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -431,7 +449,7 @@ class AdbDeviceProbe(BaseProbe):
         is_locked = await self._get_confirmed_device_lock_state(
             adb_path,
             serial,
-            timeout_seconds=1.0,
+            timeout_seconds=submission_adb_timeout(),
         )
 
         # If preferred device is locked or unknown, check remaining ready devices for an unlocked one
@@ -442,7 +460,7 @@ class AdbDeviceProbe(BaseProbe):
                 candidate_locked = await self._get_confirmed_device_lock_state(
                     adb_path,
                     candidate,
-                    timeout_seconds=1.0,
+                    timeout_seconds=submission_adb_timeout(),
                 )
                 if candidate_locked is False:
                     logger.info(

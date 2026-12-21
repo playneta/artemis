@@ -516,3 +516,45 @@ async def test_build_report_does_not_swallow_cancellation():
 
     with pytest.raises(asyncio.CancelledError):
         await engine._build_report()
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [(None, 1.0), ("1", 4.0)],
+)
+@pytest.mark.asyncio
+async def test_submission_probe_adb_limit_follows_serial_policy(monkeypatch, env, expected):
+    if env is None:
+        monkeypatch.delenv("ARTEMIS_REQUIRE_SERIAL", raising=False)
+    else:
+        monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", env)
+    monkeypatch.setattr(
+        "artemis.core.diagnostics.probes.adb_probe.toolchain.resolve",
+        lambda name: "adb",
+    )
+    seen_limits: list[float] = []
+
+    class FakeProc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"List of devices attached\ndevice-1\tdevice\n", b""
+
+    async def fake_exec(*args, **kwargs):
+        return FakeProc()
+
+    async def fake_wait_for(awaitable, timeout):
+        seen_limits.append(timeout)
+        return await awaitable
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+    monkeypatch.setattr("asyncio.wait_for", fake_wait_for)
+    probe = AdbDeviceProbe()
+    get_lock_state = AsyncMock(return_value=False)
+    monkeypatch.setattr(probe, "_get_confirmed_device_lock_state", get_lock_state)
+
+    result = await probe.probe_submission_readiness(target_serial="device-1")
+
+    assert result.summary == "Connected"
+    assert seen_limits == [expected]
+    get_lock_state.assert_awaited_once_with("adb", "device-1", timeout_seconds=expected)

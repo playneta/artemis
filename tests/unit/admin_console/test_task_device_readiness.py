@@ -226,3 +226,45 @@ async def test_explicit_device_proceeds_when_enumeration_is_indeterminate(monkey
     enqueue_tasks.assert_awaited_once()
     _, kwargs = enqueue_tasks.call_args
     assert kwargs.get("device_serial") == "pixel-10"
+
+
+@pytest.mark.asyncio
+async def test_unknown_lock_state_still_rejects_with_required_serial(monkeypatch):
+    """Longer probe limits must not turn an unverified screen state into a pass."""
+    monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", "1")
+    unknown_probe = ProbeResult(
+        id="android_adb",
+        category=ProbeCategory.DEVICE,
+        title="Device / Emulator Connected",
+        status=ProbeStatus.WARN,
+        is_blocker=True,
+        summary="Lock State Unknown",
+        description="Lock state could not be verified.",
+    )
+    enqueue_tasks = AsyncMock()
+    monkeypatch.setattr(
+        tasks.readiness_engine, "run_device_submission_probe", AsyncMock(return_value=unknown_probe)
+    )
+    monkeypatch.setattr(tasks.task_queue_service, "enqueue_tasks", enqueue_tasks)
+    monkeypatch.setattr(tasks.state, "active_session_id", None)
+    monkeypatch.setattr(tasks.state, "active_connections", {})
+    monkeypatch.setattr(tasks.state, "queue_items", [])
+    monkeypatch.setattr(tasks.session_repo, "get_session_by_id", lambda session_id: None)
+    monkeypatch.setattr(
+        tasks.device_pool,
+        "try_list_devices_async",
+        AsyncMock(return_value=[SimpleNamespace(serial="pixel-10", state="device")]),
+    )
+
+    result = await tasks.run_task(
+        RunRequest(
+            goal="Must not run",
+            device_serial="pixel-10",
+            session_id="00000000-0000-4000-8000-000000000102",
+        )
+    )
+
+    assert result["status"] == "rejected"
+    assert result["reason"] == "serial_required"
+    assert "could not be verified" in result["error"]
+    enqueue_tasks.assert_not_awaited()
