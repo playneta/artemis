@@ -76,6 +76,34 @@ class TaskQueueService:
 
     DEFAULT_CANCEL_GRACE_SECONDS = 45.0
 
+    # Stops that arrived before their task was enqueued (the client gave up while
+    # /api/run was still probing the device). enqueue_tasks checks this set in the
+    # same synchronous section that appends to the queue, so a late enqueue cannot
+    # slip past a stop. Bounded by size and age.
+    _CANCELLED_SESSION_TTL_SECONDS = 120.0
+    _CANCELLED_SESSION_MAX = 256
+    _cancelled_sessions: dict[str, float] = {}
+
+    @classmethod
+    def _prune_cancelled_sessions(cls, now: float) -> None:
+        for sid, stamp in list(cls._cancelled_sessions.items()):
+            if now - stamp > cls._CANCELLED_SESSION_TTL_SECONDS:
+                del cls._cancelled_sessions[sid]
+        while len(cls._cancelled_sessions) > cls._CANCELLED_SESSION_MAX:
+            del cls._cancelled_sessions[next(iter(cls._cancelled_sessions))]
+
+    @classmethod
+    def _remember_cancelled_session(cls, session_id: str) -> None:
+        now = time.monotonic()
+        cls._cancelled_sessions.pop(session_id, None)
+        cls._cancelled_sessions[session_id] = now
+        cls._prune_cancelled_sessions(now)
+
+    @classmethod
+    def _was_cancelled_before_enqueue(cls, session_id: str | None) -> bool:
+        cls._prune_cancelled_sessions(time.monotonic())
+        return bool(session_id) and str(session_id).strip() in cls._cancelled_sessions
+
     @classmethod
     def _cancel_grace_seconds(cls) -> float:
         """How long a worker may finalize itself before it is killed.
@@ -1107,6 +1135,13 @@ class TaskQueueService:
                 device_serial = await device_pool.select_device_async()
             except Exception:
                 device_serial = None
+        if single_session_id and cls._was_cancelled_before_enqueue(single_session_id):
+            return {
+                "status": "cancelled",
+                "tasks": [],
+                "enqueued_count": 0,
+                "total_queued": len(state.queue_tasks),
+            }
         for i, goal in enumerate(goals):
             task_item = cls._create_queue_item(
                 goal,
@@ -1709,7 +1744,10 @@ class TaskQueueService:
         if clear_all:
             return cls._stop_all_tasks()
 
-        return cls._stop_targeted_task(target_sid, target_device)
+        stopped = cls._stop_targeted_task(target_sid, target_device)
+        if not stopped and target_sid and not target_device:
+            cls._remember_cancelled_session(target_sid)
+        return stopped
 
     @classmethod
     def resume_task(cls) -> bool:

@@ -1119,3 +1119,45 @@ def test_common_daemon_fixture_restores_missing_and_present_keys(
     assert os.environ.get(key) == before
     if initially_absent:
         assert key not in os.environ
+
+
+@pytest.mark.asyncio
+async def test_stop_before_enqueue_cancels_the_late_submission(monkeypatch):
+    """Ctrl+C while /api/run still probes: the stop finds no task, the enqueue must not win."""
+    from apps.admin_console.core.state import state
+
+    monkeypatch.setattr(state, "queue_items", [])
+    monkeypatch.setattr(TaskQueueService, "_cancelled_sessions", {})
+    with (
+        patch.object(TaskQueueService, "ensure_worker_running"),
+        patch.object(TaskQueueService, "_find_duplicate_submission", return_value=None),
+        patch.object(TaskQueueService, "_broadcast_startup_progress"),
+        patch.object(TaskQueueService, "_stop_targeted_task", return_value=False),
+        patch.object(device_pool, "validate_explicit_serial_async", return_value=None),
+        patch("artemis.runtime.device_lock.DeviceExecutionLock.reserve", return_value="ticket"),
+    ):
+        assert TaskQueueService.stop_tasks(session_id="sid-1") is False
+
+        late = await TaskQueueService.enqueue_tasks(
+            ["Goal"], device_serial="wanted", session_id="sid-1"
+        )
+        other = await TaskQueueService.enqueue_tasks(
+            ["Goal"], device_serial="wanted", session_id="sid-2"
+        )
+        legacy = await TaskQueueService.enqueue_tasks(["Goal"], device_serial="wanted")
+
+    assert late["status"] == "cancelled" and late["tasks"] == []
+    assert other["tasks"] and legacy["tasks"]
+    assert [t["session_id"] for t in state.queue_items][0] == other["tasks"][0]["session_id"]
+    assert len(state.queue_items) == 2
+
+
+def test_cancelled_session_memory_is_bounded(monkeypatch):
+    monkeypatch.setattr(TaskQueueService, "_cancelled_sessions", {})
+    monkeypatch.setattr(TaskQueueService, "_CANCELLED_SESSION_MAX", 3)
+    for n in range(5):
+        TaskQueueService._remember_cancelled_session(f"s{n}")
+    assert list(TaskQueueService._cancelled_sessions) == ["s2", "s3", "s4"]
+    monkeypatch.setattr(TaskQueueService, "_CANCELLED_SESSION_TTL_SECONDS", -1.0)
+    assert TaskQueueService._was_cancelled_before_enqueue("s4") is False
+    assert TaskQueueService._cancelled_sessions == {}

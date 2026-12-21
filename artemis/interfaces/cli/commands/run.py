@@ -343,7 +343,7 @@ def run_command(
             console.print("[dim]Connecting to Artemis Daemon scheduler...[/dim]")
             is_running, base_url = ensure_daemon_running(timeout=8.0, wait_ready=True)
             if is_running and base_url:
-                target_sid = session_id or str(uuid.uuid4())
+                target_sid = (session_id or "").strip() or str(uuid.uuid4())
                 console.print(
                     f"[bold green]✓[/bold green] Artemis Daemon active at [cyan]{base_url}[/cyan]"
                 )

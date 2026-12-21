@@ -2001,3 +2001,19 @@ def test_run_cli_cancels_the_task_when_interrupted_before_the_daemon_answers(mon
     assert interrupted.value.code == 130
     stop.assert_called_once_with("sid-1", base_url="http://daemon")
     local.assert_not_called()
+
+
+def test_run_cli_never_stops_by_a_blank_session_id(monkeypatch):
+    """A blank --session-id must not reach /api/stop as "stop whatever is running"."""
+    module = importlib.import_module("artemis.interfaces.cli.commands.run")
+    monkeypatch.setattr(module, "ensure_video_recording_available", lambda *_: None)
+    monkeypatch.setattr(module, "display_local_device_status", lambda *a, **k: None)
+    with (
+        patch("artemis.runtime.ensure_daemon_running", return_value=(True, "http://daemon")),
+        patch("artemis.runtime.submit_task_to_daemon", side_effect=KeyboardInterrupt),
+        patch("artemis.runtime.stop_task_on_daemon") as stop,
+    ):
+        with pytest.raises(SystemExit):
+            module.run_command("Goal", device_serial="wanted", session_id="  ")
+
+    assert stop.call_args.args[0].strip()
