@@ -365,6 +365,10 @@ def run_command(
                     console.print("\n[yellow]Stopping task on Daemon...[/yellow]")
                     stop_task_on_daemon(target_sid, base_url=base_url)
                     raise SystemExit(130) from None
+                if resp and resp.get("status") == "cancelled":
+                    # A stop reached the daemon before the task was queued: it is not "daemon unavailable".
+                    console.print("[yellow]Task was cancelled before it started.[/yellow]")
+                    raise SystemExit(130)
                 if (
                     resp
                     and resp.get("status") == "rejected"

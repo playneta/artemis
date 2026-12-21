@@ -2010,10 +2010,43 @@ def test_run_cli_never_stops_by_a_blank_session_id(monkeypatch):
     monkeypatch.setattr(module, "display_local_device_status", lambda *a, **k: None)
     with (
         patch("artemis.runtime.ensure_daemon_running", return_value=(True, "http://daemon")),
-        patch("artemis.runtime.submit_task_to_daemon", side_effect=KeyboardInterrupt),
+        patch("artemis.runtime.submit_task_to_daemon", side_effect=KeyboardInterrupt) as submit,
         patch("artemis.runtime.stop_task_on_daemon") as stop,
     ):
         with pytest.raises(SystemExit):
             module.run_command("Goal", device_serial="wanted", session_id="  ")
 
-    assert stop.call_args.args[0].strip()
+    submitted = submit.call_args.kwargs["session_id"]
+    assert submitted.strip()
+    assert stop.call_args.args[0] == submitted
+
+
+def test_run_cli_exits_instead_of_running_locally_when_the_daemon_says_cancelled(monkeypatch):
+    module = importlib.import_module("artemis.interfaces.cli.commands.run")
+    monkeypatch.setattr(module, "ensure_video_recording_available", lambda *_: None)
+    monkeypatch.setattr(module, "display_local_device_status", lambda *a, **k: None)
+    response = {"status": "cancelled", "tasks": [], "enqueued_count": 0}
+    with (
+        patch("artemis.runtime.ensure_daemon_running", return_value=(True, "http://daemon")),
+        patch("artemis.runtime.submit_task_to_daemon", return_value=response),
+        patch.object(module, "execute_task", new_callable=AsyncMock) as local,
+    ):
+        with pytest.raises(SystemExit) as stopped:
+            module.run_command("Goal", device_serial="wanted", session_id="sid-1")
+
+    assert stopped.value.code == 130
+    local.assert_not_called()
+
+
+def test_mcp_does_not_start_a_local_worker_for_a_cancelled_submission():
+    response = {"status": "cancelled", "tasks": []}
+    with (
+        patch.object(task_runner, "ensure_daemon_running", return_value=(True, "http://unused")),
+        patch.object(task_runner, "submit_task_to_daemon", return_value=response),
+        patch.object(task_runner, "_validate_device_serial", return_value=None),
+        patch.object(task_runner.subprocess, "Popen") as spawn,
+    ):
+        result = task_runner.mobile_run_task("Goal", device_serial="wanted")
+
+    assert result["status"] == "cancelled"
+    spawn.assert_not_called()

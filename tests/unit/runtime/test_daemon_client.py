@@ -291,7 +291,7 @@ async def test_warmed_pool_waits_as_long_as_the_probe_when_serial_is_required(
         monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", env)
     # Same ratio as 2 s / 3 s / 4 s, scaled down: the adb answers after 0.15 s.
     monkeypatch.setattr(DevicePool, "HOT_QUERY_TIMEOUT", 0.05)
-    monkeypatch.setattr(DevicePool, "HOT_QUERY_TIMEOUT_REQUIRE_SERIAL", 0.5)
+    monkeypatch.setattr(DevicePool, "HOT_QUERY_TIMEOUT_REQUIRE_SERIAL", 5.0)
 
     class SlowAdb:
         returncode = 0

@@ -824,3 +824,54 @@ async def test_explicit_device_missing_from_fresh_list_is_not_replaced(monkeypat
     assert result.summary == "Lock State Unknown"
     assert "active_device" not in result.metadata
     lock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_survives_a_process_that_already_exited(monkeypatch):
+    class ExitedProc:
+        returncode = None
+
+        def kill(self):
+            raise ProcessLookupError
+
+        async def communicate(self):
+            await asyncio.sleep(30)
+
+    async def fake_exec(*args, **kwargs):
+        return ExitedProc()
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+    task = asyncio.create_task(
+        AdbDeviceProbe()._get_device_lock_state("adb", "emu-1", timeout_seconds=30)
+    )
+    await asyncio.sleep(0.05)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_cancelled_device_listing_kills_adb(monkeypatch):
+    killed = []
+
+    class HungProc:
+        returncode = None
+
+        def kill(self):
+            killed.append(True)
+
+        async def communicate(self):
+            await asyncio.sleep(30)
+
+    async def fake_exec(*args, **kwargs):
+        return HungProc()
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+    task = asyncio.create_task(AdbDeviceProbe()._get_device_states("adb", timeout_seconds=30))
+    await asyncio.sleep(0.05)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert killed == [True]

@@ -247,7 +247,10 @@ class AdbDeviceProbe(BaseProbe):
                 return ""
             except asyncio.CancelledError:
                 # The caller gave up (e.g. server shutdown): do not leave adb running.
-                proc.kill()
+                try:
+                    proc.kill()
+                except (ProcessLookupError, OSError):
+                    pass
                 raise
             if proc.returncode != 0:
                 signal_missing = True

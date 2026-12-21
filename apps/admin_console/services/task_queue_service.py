@@ -102,7 +102,7 @@ class TaskQueueService:
     @classmethod
     def _was_cancelled_before_enqueue(cls, session_id: str | None) -> bool:
         cls._prune_cancelled_sessions(time.monotonic())
-        return bool(session_id) and str(session_id).strip() in cls._cancelled_sessions
+        return bool(session_id) and str(session_id) in cls._cancelled_sessions
 
     @classmethod
     def _cancel_grace_seconds(cls) -> float:
@@ -1746,7 +1746,8 @@ class TaskQueueService:
 
         stopped = cls._stop_targeted_task(target_sid, target_device)
         if not stopped and target_sid and not target_device:
-            cls._remember_cancelled_session(target_sid)
+            # Remember the id as sent: queue and duplicate lookups compare raw strings.
+            cls._remember_cancelled_session(str(session_id))
         return stopped
 
     @classmethod

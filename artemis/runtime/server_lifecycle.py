@@ -409,8 +409,12 @@ def _is_artemis_pid(pid: int, port: int) -> bool:
     if info and info.get("port") == port and info.get("pid") == pid:
         # A crashed daemon leaves its file behind and the OS may hand the PID to
         # another program: trust the record only if that process is older than it.
-        return _process_predates_record(pid, info.get("started_at"))
-    return _is_artemis_server_cmdline(_pid_cmdline(pid))
+        if _process_predates_record(pid, info.get("started_at")):
+            return True
+        # A clock jump can make our own daemon look younger than its record:
+        # fall back to its argv, which must also select this port.
+    cmdline = _pid_cmdline(pid)
+    return _is_artemis_server_cmdline(cmdline) and _cmdline_selects_port(cmdline, port)
 
 
 def get_server_status(port: int | None = None) -> dict[str, Any]:
@@ -471,6 +475,11 @@ def stop_server(
     # Whatever listens on the port, only Artemis processes may be terminated.
     foreign_pids = [p for p in pids if p != current_pid and not _is_artemis_pid(p, port)]
     pids = [p for p in pids if p not in foreign_pids]
+    if foreign_pids and not pids and not is_port_in_use(port):
+        # Stale metadata named a PID now owned by another program; nothing of ours runs.
+        clear_server_info(port=port)
+        DeviceExecutionLock.cleanup_stale_locks()
+        return True, f"No active server detected on port {port}.", []
     if foreign_pids and not pids:
         return (
             False,
@@ -539,7 +548,11 @@ def stop_server(
         for pid in remaining_pids:
             if pid != current_pid and pid not in foreign_pids and _is_artemis_pid(pid, port):
                 try:
-                    ProcessSupervisor.terminate_tree(pid, timeout_seconds=0.5)
+                    if (
+                        ProcessSupervisor.terminate_tree(pid, timeout_seconds=0.5) is not False
+                        and pid not in stopped_pids
+                    ):
+                        stopped_pids.append(pid)
                 except Exception as exc:  # pylint: disable=broad-exception-caught
                     # Force-kill is best effort; the port check below reports the outcome.
                     logger.debug(f"Force kill of pid {pid} failed: {exc}", exc_info=True)
