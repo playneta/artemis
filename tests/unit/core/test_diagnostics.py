@@ -665,3 +665,104 @@ async def test_required_serial_probe_limits_every_adb_process(
     assert len(started) == adb_processes
     assert limits == [SUBMISSION_ADB_TIMEOUT_REQUIRE_SERIAL_SECONDS] * adb_processes
     assert 1 + (adb_processes - 1) // 2 <= SUBMISSION_ADB_CALLS_MAX
+
+
+@pytest.mark.parametrize("env", [None, "1"])
+@pytest.mark.asyncio
+async def test_explicit_locked_device_is_not_replaced_by_unlocked_neighbour(monkeypatch, env):
+    """The probe must judge the requested device, not vouch for another one."""
+    if env is None:
+        monkeypatch.delenv("ARTEMIS_REQUIRE_SERIAL", raising=False)
+    else:
+        monkeypatch.setenv("ARTEMIS_REQUIRE_SERIAL", env)
+    monkeypatch.setattr(
+        "artemis.core.diagnostics.probes.adb_probe.toolchain.resolve",
+        lambda name: "adb",
+    )
+    probe = AdbDeviceProbe()
+    monkeypatch.setattr(
+        probe,
+        "_get_device_states",
+        AsyncMock(return_value=[("phone-A", "device"), ("phone-B", "device")]),
+    )
+
+    async def lock_state(adb_path, serial, timeout_seconds):
+        return serial == "phone-A"
+
+    monkeypatch.setattr(probe, "_get_confirmed_device_lock_state", lock_state)
+
+    result = await probe.probe_submission_readiness(target_serial="phone-A")
+
+    assert result.summary == "Device Locked"
+    assert result.metadata["active_device"]["serial"] == "phone-A"
+
+
+def _lock_probe_fakes(monkeypatch, outputs, hang):
+    """Fake adb: ``outputs`` maps the dumpsys service to its stdout; ``hang`` services never answer."""
+
+    class FakeProc:
+        returncode = 0
+
+        def __init__(self, service):
+            self.service = service
+            self.killed = False
+
+        def kill(self):
+            self.killed = True
+
+        async def communicate(self):
+            if self.service in hang and not self.killed:
+                await asyncio.sleep(30)
+            return ("" if self.killed else outputs[self.service]).encode(), b""
+
+    async def fake_exec(*args, **kwargs):
+        return FakeProc("trust" if "trust" in args else "window")
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+
+
+@pytest.mark.parametrize(
+    ("hang", "trust", "expected"),
+    [
+        ({"trust"}, "", None),
+        ({"window"}, "deviceLocked=true", True),
+        (set(), "deviceLocked=false", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_lock_probe_keeps_a_timed_out_signal_unknown(monkeypatch, hang, trust, expected):
+    _lock_probe_fakes(
+        monkeypatch,
+        {"window": "KeyguardServiceDelegate\n  showing=false\n", "trust": trust},
+        hang,
+    )
+
+    state = await AdbDeviceProbe()._get_device_lock_state("adb", "emu-1", timeout_seconds=0.05)
+
+    assert state is expected
+
+
+@pytest.mark.asyncio
+async def test_hung_adb_devices_is_killed_and_reported_as_unknown(monkeypatch):
+    killed = []
+
+    class HungProc:
+        returncode = None
+
+        async def communicate(self):
+            if killed:
+                return b"", b""
+            await asyncio.sleep(30)
+
+        def kill(self):
+            killed.append(True)
+
+    async def fake_exec(*args, **kwargs):
+        return HungProc()
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+
+    states = await AdbDeviceProbe()._get_device_states("adb", timeout_seconds=0.05)
+
+    assert states is None
+    assert killed == [True]

@@ -224,7 +224,10 @@ class AdbDeviceProbe(BaseProbe):
     ) -> bool | None:
         """Query Keyguard state without changing or waking the target device."""
 
+        timed_out = False
+
         async def run_dumpsys(*service_args: str) -> str:
+            nonlocal timed_out
             proc = await asyncio.create_subprocess_exec(
                 adb_path,
                 "-s",
@@ -238,6 +241,7 @@ class AdbDeviceProbe(BaseProbe):
             try:
                 stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
             except TimeoutError:
+                timed_out = True
                 proc.kill()
                 await proc.communicate()
                 return ""
@@ -250,7 +254,10 @@ class AdbDeviceProbe(BaseProbe):
                 run_dumpsys("window", "policy"),
                 run_dumpsys("trust"),
             )
-            return self._parse_device_lock_state(policy_output, trust_output)
+            state = self._parse_device_lock_state(policy_output, trust_output)
+            # A missing signal may be the one that says "locked": only a
+            # positive result from the other signal is still conclusive.
+            return state if state is True or not timed_out else None
         except Exception as exc:
             logger.debug(f"Failed to query lock state for {serial}: {exc}")
             return None
@@ -453,7 +460,14 @@ class AdbDeviceProbe(BaseProbe):
         )
 
         # If preferred device is locked or unknown, check remaining ready devices for an unlocked one
-        if not require_serial_enabled() and is_locked is not False and len(ready_serials) > 1:
+        # An explicitly requested device is judged on its own: the task is bound
+        # to it, so another unlocked device must not vouch for it.
+        if (
+            not require_serial_enabled()
+            and not (target_serial and target_serial in ready_serials)
+            and is_locked is not False
+            and len(ready_serials) > 1
+        ):
             for candidate in ready_serials:
                 if candidate == preferred:
                     continue

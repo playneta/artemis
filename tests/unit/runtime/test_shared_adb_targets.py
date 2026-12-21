@@ -1020,11 +1020,10 @@ async def test_submission_probe_fallback_policy_on_off(monkeypatch, strict):
     lock = AsyncMock(side_effect=lambda _, serial, **kw: serial == "wanted")
     monkeypatch.setattr(probe, "_get_confirmed_device_lock_state", lock)
     result = await probe.probe_submission_readiness("wanted")
-    assert result.metadata["active_device"]["serial"] == ("wanted" if strict else "foreign")
-    assert result.summary == ("Device Locked" if strict else "Connected")
-    assert [call.args[1] for call in lock.call_args_list] == (
-        ["wanted"] if strict else ["wanted", "foreign"]
-    )
+    # An explicitly requested device is judged on its own in both modes.
+    assert result.metadata["active_device"]["serial"] == "wanted"
+    assert result.summary == "Device Locked"
+    assert [call.args[1] for call in lock.call_args_list] == ["wanted"]
 
 
 @pytest.mark.parametrize("kind", ["connect", "connect_ex", "create_connection", "urlopen"])
