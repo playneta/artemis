@@ -347,18 +347,24 @@ def run_command(
                 console.print(
                     f"[bold green]✓[/bold green] Artemis Daemon active at [cyan]{base_url}[/cyan]"
                 )
-                resp = submit_task_to_daemon(
-                    goal=goal,
-                    profile=profile or "pro",
-                    device_serial=device_serial,
-                    expected_output=output_description,
-                    enable_outputter=enable_outputter,
-                    locked_app_package=locked_app_package,
-                    app_path=app_path,
-                    session_id=target_sid,
-                    ingress="cli",
-                    base_url=base_url,
-                )
+                try:
+                    resp = submit_task_to_daemon(
+                        goal=goal,
+                        profile=profile or "pro",
+                        device_serial=device_serial,
+                        expected_output=output_description,
+                        enable_outputter=enable_outputter,
+                        locked_app_package=locked_app_package,
+                        app_path=app_path,
+                        session_id=target_sid,
+                        ingress="cli",
+                        base_url=base_url,
+                    )
+                except KeyboardInterrupt:
+                    # The daemon may still enqueue the task after we stop waiting.
+                    console.print("\n[yellow]Stopping task on Daemon...[/yellow]")
+                    stop_task_on_daemon(target_sid, base_url=base_url)
+                    raise SystemExit(130) from None
                 if (
                     resp
                     and resp.get("status") == "rejected"
