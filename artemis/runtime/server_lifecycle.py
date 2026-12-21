@@ -228,6 +228,25 @@ def _cmdline_selects_port_with_env(cmdline: list[str], port: int, environ: dict[
     return selected == get_daemon_port(port)
 
 
+def _process_selects_port(
+    cmdline: list[str], port: int, read_environ: Callable[[], dict[str, str]]
+) -> bool:
+    """Port of a running process: explicit argv port, else its own environment.
+
+    Without an explicit port an unreadable environment means the process cannot
+    be attributed safely, so it does not count.
+    """
+    environ: dict[str, str] = {}
+    if _explicit_port_from_cmdline(cmdline) is None:
+        try:
+            environ = read_environ() or {}
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            # psutil.Error, OSError, or a platform without environ support.
+            logger.debug(f"Could not read process environment: {exc}", exc_info=True)
+            return False
+    return _cmdline_selects_port_with_env(cmdline, port, environ)
+
+
 def _is_artemis_server_cmdline(cmdline: list[str]) -> bool:
     """Recognize daemon entry points from exact argv structure.
 
@@ -355,17 +374,7 @@ def find_server_pids(port: int | None = None) -> list[int]:
                     cmdline_parts = proc.info.get("cmdline") or []
                     if not _is_artemis_server_cmdline(cmdline_parts):
                         continue
-                    explicit_port = _explicit_port_from_cmdline(cmdline_parts)
-                    if explicit_port is None:
-                        try:
-                            process_env = proc.environ() or {}
-                        except (psutil.Error, OSError, AttributeError):
-                            # Without an explicit port, unreadable environment
-                            # means the process cannot be attributed safely.
-                            continue
-                    else:
-                        process_env = {}
-                    if _cmdline_selects_port_with_env(cmdline_parts, port, process_env):
+                    if _process_selects_port(cmdline_parts, port, proc.environ):
                         if proc.info.get("pid"):
                             discovered.add(proc.info["pid"])
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -414,7 +423,15 @@ def _is_artemis_pid(pid: int, port: int) -> bool:
         # A clock jump can make our own daemon look younger than its record:
         # fall back to its argv, which must also select this port.
     cmdline = _pid_cmdline(pid)
-    return _is_artemis_server_cmdline(cmdline) and _cmdline_selects_port(cmdline, port)
+    if not _is_artemis_server_cmdline(cmdline):
+        return False
+
+    def read_environ() -> dict[str, str]:
+        import psutil
+
+        return psutil.Process(pid).environ()
+
+    return _process_selects_port(cmdline, port, read_environ)
 
 
 def get_server_status(port: int | None = None) -> dict[str, Any]:

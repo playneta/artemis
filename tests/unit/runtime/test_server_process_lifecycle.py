@@ -703,3 +703,32 @@ def test_stop_server_reports_a_pid_that_the_second_attempt_stopped(monkeypatch):
 
     assert success is True
     assert stopped == [4242]
+
+
+@pytest.mark.parametrize(
+    ("environ", "trusted"),
+    [
+        ({"ARTEMIS_DAEMON_PORT": "8001"}, True),
+        ({"ARTEMIS_DAEMON_PORT": "9999"}, False),
+        (None, False),  # environment unreadable
+    ],
+)
+def test_daemon_port_from_its_environment_is_honoured(monkeypatch, environ, trusted):
+    import psutil
+
+    from artemis.runtime.server_lifecycle import _is_artemis_pid
+
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.read_server_info", lambda port: None)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle._pid_cmdline",
+        lambda pid: ["/venv/bin/python", "-m", "apps.admin_console.server"],
+    )
+
+    def environ_reader():
+        if environ is None:
+            raise psutil.AccessDenied(4242)
+        return environ
+
+    monkeypatch.setattr(psutil, "Process", lambda pid: MagicMock(environ=environ_reader))
+
+    assert _is_artemis_pid(4242, 8001) is trusted
