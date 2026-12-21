@@ -372,6 +372,25 @@ def find_server_pids(port: int | None = None) -> list[int]:
     return sorted(discovered)
 
 
+def _pid_cmdline(pid: int) -> list[str]:
+    try:
+        import psutil
+
+        return psutil.Process(pid).cmdline()
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        # psutil is optional; a vanished or protected process is simply not recognized.
+        logger.debug(f"Could not read cmdline of pid {pid}: {exc}", exc_info=True)
+        return []
+
+
+def _is_artemis_pid(pid: int, port: int) -> bool:
+    """A port listener is ours only if our metadata or our entry-point argv says so."""
+    info = read_server_info(port)
+    if info and info.get("port") == port and info.get("pid") == pid:
+        return True
+    return _is_artemis_server_cmdline(_pid_cmdline(pid))
+
+
 def get_server_status(port: int | None = None) -> dict[str, Any]:
     """Retrieve detailed status of the Artemis server on given port."""
     port = get_daemon_port() if port is None else get_daemon_port(port)
@@ -427,6 +446,16 @@ def stop_server(
 
     stopped_pids: list[int] = []
     current_pid = os.getpid()
+    # Whatever listens on the port, only Artemis processes may be terminated.
+    foreign_pids = [p for p in pids if p != current_pid and not _is_artemis_pid(p, port)]
+    pids = [p for p in pids if p not in foreign_pids]
+    if foreign_pids and not pids:
+        return (
+            False,
+            f"Port {port} is held by a process that is not an Artemis server "
+            f"(PID: {', '.join(map(str, foreign_pids))}); it was left running.",
+            [],
+        )
 
     # A normal stop is an application lifecycle request, not an OS signal.
     # This matters on Windows where taskkill /F and os.kill(..., SIGTERM) both
@@ -483,7 +512,7 @@ def stop_server(
     if is_port_in_use(port) and not force:
         remaining_pids = find_server_pids(port)
         for pid in remaining_pids:
-            if pid != current_pid:
+            if pid != current_pid and pid not in foreign_pids:
                 try:
                     ProcessSupervisor.terminate_tree(pid, timeout_seconds=0.5)
                 except Exception as exc:  # pylint: disable=broad-exception-caught

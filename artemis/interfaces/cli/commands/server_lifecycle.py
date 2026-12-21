@@ -229,7 +229,7 @@ def stop_command(
 
     load_session_reconciler()
     success, msg, stopped_pids = stop_server(port=port, force=force, timeout=12.0)
-    if stopped_pids:
+    if success and stopped_pids:
         console.print(
             Panel(
                 f"[bold green]✓ Artemis server stopped successfully.[/bold green]\n\n"
@@ -314,7 +314,8 @@ def status_command(
             )
         )
         console.print(
-            "   [dim]💡 To restart: [bold]artemis restart[/bold] | To stop: [bold]artemis stop[/bold][/dim]\n"
+            f"   [dim]💡 To restart: [bold]artemis restart --port {port}[/bold] | "
+            f"To stop: [bold]artemis stop --port {port}[/bold][/dim]\n"
         )
     else:
         console.print(
@@ -328,5 +329,5 @@ def status_command(
             )
         )
         console.print(
-            "   [dim]💡 To start: [bold]artemis ui[/bold] or [bold]./start.sh[/bold][/dim]\n"
+            f"   [dim]💡 To start: [bold]artemis ui --port {port}[/bold] or [bold]./start.sh[/bold][/dim]\n"
         )

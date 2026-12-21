@@ -261,6 +261,7 @@ def test_request_graceful_shutdown_uses_metadata_token(monkeypatch):
 
 
 def test_stop_server_prefers_graceful_shutdown(monkeypatch):
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._is_artemis_pid", lambda pid, port: True)
     monkeypatch.setattr("artemis.runtime.server_lifecycle.find_server_pids", lambda port: [12345])
     monkeypatch.setattr(
         "artemis.runtime.server_lifecycle.request_graceful_shutdown", lambda port, timeout: True
@@ -288,6 +289,7 @@ def test_stop_server_terminates_tree(monkeypatch):
     """Verify stop_server calls ProcessSupervisor.terminate_tree and returns stopped pids."""
     terminated_pids = []
 
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._is_artemis_pid", lambda pid, port: True)
     monkeypatch.setattr("artemis.runtime.server_lifecycle.find_server_pids", lambda port: [12345])
     port_in_use = [True, False]
 
@@ -421,3 +423,101 @@ async def test_api_shutdown_does_not_signal_stale_reload_parent(monkeypatch):
         await asyncio.sleep(0.1)
 
     kill.assert_called_once_with(8765, signal.SIGINT)
+
+
+def _stop_setup(monkeypatch, pids, still_in_use):
+    terminated = []
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.find_server_pids", lambda port: pids)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.is_port_in_use", lambda port, **kw: still_in_use
+    )
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.request_graceful_shutdown", lambda port, timeout: False
+    )
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.ProcessSupervisor.terminate_tree",
+        lambda pid, timeout_seconds=4.0: terminated.append(pid),
+    )
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.DeviceExecutionLock.cleanup_stale_locks", lambda: 0
+    )
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._reconcile_orphaned_sessions", lambda: 0)
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.time.sleep", lambda s: None)
+    return terminated
+
+
+def test_stop_server_does_not_kill_a_foreign_listener(monkeypatch):
+    terminated = _stop_setup(monkeypatch, [4242], still_in_use=True)
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.read_server_info", lambda port: None)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle._pid_cmdline", lambda pid: ["/usr/bin/some-other-app"]
+    )
+
+    success, msg, stopped = stop_server(8001, timeout=0.2)
+
+    assert terminated == []
+    assert stopped == []
+    assert success is False
+    assert "not an Artemis server" in msg
+
+
+def test_stop_server_kills_the_pid_recorded_in_its_metadata(monkeypatch):
+    terminated = _stop_setup(monkeypatch, [4242], still_in_use=False)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.read_server_info",
+        lambda port: {"pid": 4242, "port": port},
+    )
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._pid_cmdline", lambda pid: [])
+
+    success, _, stopped = stop_server(8001, timeout=0.2)
+
+    assert success is True
+    assert terminated == [4242] == stopped
+
+
+def test_cli_stop_fails_when_the_port_stays_busy(monkeypatch):
+    import typer
+
+    from artemis.interfaces.cli.commands import server_lifecycle as sl_cmd
+
+    monkeypatch.setattr(sl_cmd, "find_server_pids", lambda port: [7])
+    monkeypatch.setattr(sl_cmd, "load_session_reconciler", lambda: None)
+    monkeypatch.setattr(
+        sl_cmd, "stop_server", lambda **kw: (False, "Port 8001 remains occupied", [7])
+    )
+
+    with pytest.raises(typer.Exit) as failed:
+        sl_cmd.stop_command(port=8001, force=False)
+
+    assert failed.value.exit_code == 1
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_cli_status_hints_keep_the_selected_port(monkeypatch, running):
+    import io
+
+    from rich.console import Console
+
+    from artemis.interfaces.cli.commands import server_lifecycle as sl_cmd
+
+    out = io.StringIO()
+    monkeypatch.setattr(sl_cmd, "console", Console(file=out, width=200))
+    monkeypatch.setattr(
+        sl_cmd,
+        "get_server_status",
+        lambda port: {
+            "running": running,
+            "port": port,
+            "pids": [7],
+            "active_pid": 7,
+            "uptime_seconds": 1.0,
+            "url": f"http://localhost:{port}",
+            "admin_url": f"http://localhost:{port}/admin",
+            "metadata": {},
+        },
+    )
+
+    sl_cmd.status_command(port=8001)
+
+    hints = [line for line in out.getvalue().splitlines() if "To " in line]
+    assert hints and all("--port 8001" in line for line in hints)
