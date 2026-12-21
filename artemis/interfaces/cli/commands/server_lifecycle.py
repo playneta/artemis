@@ -138,10 +138,12 @@ def restart_command(
 
     load_session_reconciler()
     success, msg, stopped_pids = stop_server(port=port, force=force, timeout=12.0)
+    if not success:
+        # Starting anyway would let a foreign HTTP service on the port pass the readiness check.
+        console.print(f"   [red]⚠ {msg}[/red]\n")
+        raise typer.Exit(code=1)
     if stopped_pids:
         console.print(f"   [green]✓ {msg}[/green]\n")
-    elif not success:
-        console.print(f"   [red]⚠ {msg}[/red]\n")
     else:
         console.print(f"   [green]✓ Port {port} is clear and ready.[/green]\n")
 
@@ -329,5 +331,5 @@ def status_command(
             )
         )
         console.print(
-            f"   [dim]💡 To start: [bold]artemis ui --port {port}[/bold] or [bold]./start.sh[/bold][/dim]\n"
+            f"   [dim]💡 To start: [bold]artemis ui --port {port}[/bold] or [bold]./start.sh --port {port}[/bold][/dim]\n"
         )

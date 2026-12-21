@@ -320,10 +320,15 @@ def find_server_pids(port: int | None = None) -> list[int]:
             )
             if res.returncode == 0:
                 for line in res.stdout.splitlines():
-                    if f":{port}" in line and "LISTENING" in line.upper():
-                        parts = line.strip().split()
-                        if parts and parts[-1].isdigit():
-                            discovered.add(int(parts[-1]))
+                    parts = line.strip().split()
+                    # parts[1] is the local address: compare the port exactly, not by substring.
+                    if (
+                        len(parts) >= 5
+                        and "LISTENING" in line.upper()
+                        and parts[1].rsplit(":", 1)[-1] == str(port)
+                        and parts[-1].isdigit()
+                    ):
+                        discovered.add(int(parts[-1]))
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
 
@@ -383,11 +388,28 @@ def _pid_cmdline(pid: int) -> list[str]:
         return []
 
 
+def _process_predates_record(pid: int, recorded_at: object) -> bool:
+    """False when the process was born after the metadata was written, or when unknown."""
+    if not isinstance(recorded_at, (int, float)) or isinstance(recorded_at, bool):
+        return False
+    try:
+        import psutil
+
+        created_at = psutil.Process(pid).create_time()
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.debug(f"Could not read start time of pid {pid}: {exc}", exc_info=True)
+        return False
+    # The record is written during or right after startup; a few seconds of slack.
+    return created_at <= recorded_at + 5.0
+
+
 def _is_artemis_pid(pid: int, port: int) -> bool:
     """A port listener is ours only if our metadata or our entry-point argv says so."""
     info = read_server_info(port)
     if info and info.get("port") == port and info.get("pid") == pid:
-        return True
+        # A crashed daemon leaves its file behind and the OS may hand the PID to
+        # another program: trust the record only if that process is older than it.
+        return _process_predates_record(pid, info.get("started_at"))
     return _is_artemis_server_cmdline(_pid_cmdline(pid))
 
 
@@ -493,11 +515,14 @@ def stop_server(
             # Don't terminate self during stop_server call
             continue
         try:
-            ProcessSupervisor.terminate_tree(
+            terminated = ProcessSupervisor.terminate_tree(
                 pid,
                 timeout_seconds=0.5 if force or graceful_requested else timeout,
             )
-            stopped_pids.append(pid)
+            if terminated is False:
+                logger.warning(f"Process {pid} did not terminate")
+            else:
+                stopped_pids.append(pid)
         except Exception as e:
             logger.warning(f"Failed to terminate process {pid}: {e}")
 
@@ -512,7 +537,7 @@ def stop_server(
     if is_port_in_use(port) and not force:
         remaining_pids = find_server_pids(port)
         for pid in remaining_pids:
-            if pid != current_pid and pid not in foreign_pids:
+            if pid != current_pid and pid not in foreign_pids and _is_artemis_pid(pid, port):
                 try:
                     ProcessSupervisor.terminate_tree(pid, timeout_seconds=0.5)
                 except Exception as exc:  # pylint: disable=broad-exception-caught
