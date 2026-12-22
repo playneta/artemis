@@ -29,6 +29,7 @@ import urllib.request
 
 from artemis.config.daemon import get_daemon_port, get_import_safe_daemon_port
 from artemis.config.paths import ROOT_DIR
+from artemis.runtime.serial_policy import require_serial_enabled
 from third_party.mobile_use.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -230,6 +231,21 @@ def ensure_daemon_running(
     return False, None
 
 
+SUBMIT_TIMEOUT_SECONDS = 15.0
+# /api/run may spend up to ~24 s on adb checks (serial validation, submission
+# probe, re-validation); a shorter wait reports a rejection although the daemon
+# enqueues the task later. Strictness is a property of the daemon, not of this
+# client, so an explicit serial selects the long wait too. See tests for the
+# budget arithmetic.
+SUBMIT_TIMEOUT_REQUIRE_SERIAL_SECONDS = 30.0
+
+
+def submit_timeout(device_serial: str | None = None) -> float:
+    if require_serial_enabled() or device_serial:
+        return SUBMIT_TIMEOUT_REQUIRE_SERIAL_SECONDS
+    return SUBMIT_TIMEOUT_SECONDS
+
+
 def submit_task_to_daemon(
     goal: str,
     *,
@@ -245,9 +261,11 @@ def submit_task_to_daemon(
     verification_level: str | None = None,
     explorer_mode: str | None = None,
     base_url: str | None = None,
-    timeout: float = 15.0,
+    timeout: float | None = None,
 ) -> dict[str, Any] | None:
     """Submit a task to the running Daemon via REST API.
+
+    ``timeout`` defaults to :func:`submit_timeout` for ``device_serial``.
 
     ``verification_level`` ('off' | 'final' | 'checkpoints' | 'strict') and
     ``explorer_mode`` ('flash' | 'pro' | 'ultra') are the Pro-profile tuning
@@ -255,6 +273,8 @@ def submit_task_to_daemon(
 
     Returns the response JSON dict if successfully enqueued, or None on error.
     """
+    if timeout is None:
+        timeout = submit_timeout(device_serial)
     url = f"{base_url or _daemon_base_url()}/api/run"
     payload = {
         "goal": goal,
@@ -369,13 +389,17 @@ def submit_batch_to_daemon(
     verification_level: str | None = None,
     explorer_mode: str | None = None,
     base_url: str | None = None,
-    timeout: float = 15.0,
+    timeout: float | None = None,
 ) -> dict[str, Any] | None:
     """Submit a batch of goals to the running Daemon.
 
     ``verification_level`` / ``explorer_mode`` apply to every goal of the batch
-    (see :func:`submit_task_to_daemon`).
+    (see :func:`submit_task_to_daemon`). One request means one probe and the same
+    serial checks whatever the number of goals, so ``timeout`` defaults to the
+    same :func:`submit_timeout`.
     """
+    if timeout is None:
+        timeout = submit_timeout(device_serial)
     url = f"{base_url or _daemon_base_url()}/api/run"
     payload = {
         "goals": goals,

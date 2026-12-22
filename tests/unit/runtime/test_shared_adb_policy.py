@@ -1983,3 +1983,150 @@ def test_doctor_fix_json_preserves_skip_metadata(monkeypatch, state):
     else:
         heal.assert_awaited_once()
     run.assert_not_called()
+
+
+def test_run_cli_cancels_the_task_when_interrupted_before_the_daemon_answers(monkeypatch):
+    module = importlib.import_module("artemis.interfaces.cli.commands.run")
+    monkeypatch.setattr(module, "ensure_video_recording_available", lambda *_: None)
+    monkeypatch.setattr(module, "display_local_device_status", lambda *a, **k: None)
+    with (
+        patch("artemis.runtime.ensure_daemon_running", return_value=(True, "http://daemon")),
+        patch("artemis.runtime.submit_task_to_daemon", side_effect=KeyboardInterrupt),
+        patch("artemis.runtime.stop_task_on_daemon") as stop,
+        patch.object(module, "execute_task", new_callable=AsyncMock) as local,
+    ):
+        with pytest.raises(SystemExit) as interrupted:
+            module.run_command("Goal", device_serial="wanted", session_id="sid-1")
+
+    assert interrupted.value.code == 130
+    stop.assert_called_once_with("sid-1", base_url="http://daemon")
+    local.assert_not_called()
+
+
+def test_run_cli_never_stops_by_a_blank_session_id(monkeypatch):
+    """A blank --session-id must not reach /api/stop as "stop whatever is running"."""
+    module = importlib.import_module("artemis.interfaces.cli.commands.run")
+    monkeypatch.setattr(module, "ensure_video_recording_available", lambda *_: None)
+    monkeypatch.setattr(module, "display_local_device_status", lambda *a, **k: None)
+    with (
+        patch("artemis.runtime.ensure_daemon_running", return_value=(True, "http://daemon")),
+        patch("artemis.runtime.submit_task_to_daemon", side_effect=KeyboardInterrupt) as submit,
+        patch("artemis.runtime.stop_task_on_daemon") as stop,
+    ):
+        with pytest.raises(SystemExit):
+            module.run_command("Goal", device_serial="wanted", session_id="  ")
+
+    submitted = submit.call_args.kwargs["session_id"]
+    assert submitted.strip()
+    assert stop.call_args.args[0] == submitted
+
+
+def test_run_cli_exits_instead_of_running_locally_when_the_daemon_says_cancelled(monkeypatch):
+    module = importlib.import_module("artemis.interfaces.cli.commands.run")
+    monkeypatch.setattr(module, "ensure_video_recording_available", lambda *_: None)
+    monkeypatch.setattr(module, "display_local_device_status", lambda *a, **k: None)
+    response = {"status": "cancelled", "tasks": [], "enqueued_count": 0}
+    with (
+        patch("artemis.runtime.ensure_daemon_running", return_value=(True, "http://daemon")),
+        patch("artemis.runtime.submit_task_to_daemon", return_value=response),
+        patch.object(module, "execute_task", new_callable=AsyncMock) as local,
+    ):
+        with pytest.raises(SystemExit) as stopped:
+            module.run_command("Goal", device_serial="wanted", session_id="sid-1")
+
+    assert stopped.value.code == 130
+    local.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["submit_interrupt", "cancelled_response", "wait_interrupt"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "print_oserror",
+        "print_interrupt",
+        "print_exit",
+        "stop_oserror",
+        "stop_interrupt",
+        "stop_refused",
+    ],
+)
+def test_run_cli_cancellation_exits_130_whatever_the_console_or_stop_raises(
+    monkeypatch, path, failure
+):
+    """A cancelled daemon task exits 130, never runs locally, and is stopped before any output."""
+    module = importlib.import_module("artemis.interfaces.cli.commands.run")
+    monkeypatch.setattr(module, "ensure_video_recording_available", lambda *_: None)
+    monkeypatch.setattr(module, "display_local_device_status", lambda *a, **k: None)
+    # Rich itself turns a broken stdout pipe into SystemExit(1) (Console.on_broken_pipe).
+    error = {
+        "print_oserror": BrokenPipeError(32, "Broken pipe"),
+        "print_interrupt": KeyboardInterrupt(),
+        "print_exit": SystemExit(1),
+        "stop_oserror": ConnectionRefusedError(61, "Connection refused"),
+        "stop_interrupt": KeyboardInterrupt(),
+    }.get(failure)
+    events: list[str] = []
+    cancelling = False
+
+    def print_message(_console, message, *args, **kwargs):
+        if cancelling:
+            events.append("print")
+            if failure.startswith("print"):
+                raise error
+
+    def stop(*_args, **_kwargs):
+        events.append("stop")
+        if error is not None and failure.startswith("stop"):
+            raise error
+        # stop_task_on_daemon reports an undelivered stop as False, without raising.
+        return failure != "stop_refused"
+
+    def interrupt(*_args, **_kwargs):
+        nonlocal cancelling
+        cancelling = True
+        raise KeyboardInterrupt
+
+    def cancelled_response(*_args, **_kwargs):
+        nonlocal cancelling
+        cancelling = True
+        return {"status": "cancelled", "tasks": [], "enqueued_count": 0}
+
+    submit = {
+        "submit_interrupt": interrupt,
+        "cancelled_response": cancelled_response,
+        "wait_interrupt": lambda *a, **k: {"tasks": [{"session_id": "sid-1"}]},
+    }[path]
+    with (
+        patch.object(module.Console, "print", print_message),
+        patch("artemis.runtime.ensure_daemon_running", return_value=(True, "http://daemon")),
+        patch("artemis.runtime.submit_task_to_daemon", side_effect=submit),
+        patch("artemis.runtime.wait_for_daemon_task", side_effect=interrupt),
+        patch("artemis.runtime.stop_task_on_daemon", side_effect=stop) as stop_call,
+        patch.object(module, "execute_task", new_callable=AsyncMock) as local,
+    ):
+        with pytest.raises(SystemExit) as cancelled:
+            module.run_command("Goal", device_serial="wanted", session_id="sid-1")
+
+    assert cancelled.value.code == 130
+    local.assert_not_called()
+    if path == "cancelled_response":
+        stop_call.assert_not_called()
+        assert events == ["print"]
+    else:
+        stop_call.assert_called_once_with("sid-1", base_url="http://daemon")
+        raised_by_stop = error is not None and failure.startswith("stop")
+        assert events == (["stop"] if raised_by_stop else ["stop", "print"])
+
+
+def test_mcp_does_not_start_a_local_worker_for_a_cancelled_submission():
+    response = {"status": "cancelled", "tasks": []}
+    with (
+        patch.object(task_runner, "ensure_daemon_running", return_value=(True, "http://unused")),
+        patch.object(task_runner, "submit_task_to_daemon", return_value=response),
+        patch.object(task_runner, "_validate_device_serial", return_value=None),
+        patch.object(task_runner.subprocess, "Popen") as spawn,
+    ):
+        result = task_runner.mobile_run_task("Goal", device_serial="wanted")
+
+    assert result["status"] == "cancelled"
+    spawn.assert_not_called()

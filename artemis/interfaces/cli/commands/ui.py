@@ -14,6 +14,7 @@
 
 """UI Launch and Web Console CLI Command (artemis ui)."""
 
+from collections.abc import Callable
 import logging
 from pathlib import Path
 import re
@@ -258,6 +259,20 @@ def _poll_and_open_browser(url: str, stop_event: threading.Event, timeout: float
             time.sleep(0.4)
 
 
+def _stop_or_exit(
+    console: Console, stop_server: Callable[..., tuple[bool, str, list[int]]], port: int
+) -> None:
+    """Stop the server on ``port`` for a restart; exit 1 if it could not be stopped.
+
+    Starting anyway would bind next to a listener ``stop_server`` left running (a
+    foreign process or one that did not terminate).
+    """
+    success, message, _ = stop_server(port=port, timeout=12.0)
+    if not success:
+        console.print(f"   [red]⚠ {escape(message)}[/red]\n")
+        raise typer.Exit(code=1)
+
+
 def ui_command(
     host: Annotated[
         str,
@@ -313,7 +328,7 @@ def ui_command(
     if restart:
         console.print(f"   [yellow]🔄 Restart requested. Recycling port {port}...[/yellow]")
         load_session_reconciler()
-        stop_server(port=port, timeout=12.0)
+        _stop_or_exit(console, stop_server, port)
     elif is_port_in_use(port):
         pids = find_server_pids(port)
         pid_str = f" (PID: {', '.join(map(str, pids))})" if pids else ""
@@ -334,7 +349,7 @@ def ui_command(
                     f"\n   [yellow]🔄 Terminating previous Artemis instance on port {port}...[/yellow]"
                 )
                 load_session_reconciler()
-                stop_server(port=port, timeout=12.0)
+                _stop_or_exit(console, stop_server, port)
             elif choice == "3":
                 return
             else:

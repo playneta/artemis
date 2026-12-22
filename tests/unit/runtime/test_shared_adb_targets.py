@@ -1020,11 +1020,10 @@ async def test_submission_probe_fallback_policy_on_off(monkeypatch, strict):
     lock = AsyncMock(side_effect=lambda _, serial, **kw: serial == "wanted")
     monkeypatch.setattr(probe, "_get_confirmed_device_lock_state", lock)
     result = await probe.probe_submission_readiness("wanted")
-    assert result.metadata["active_device"]["serial"] == ("wanted" if strict else "foreign")
-    assert result.summary == ("Device Locked" if strict else "Connected")
-    assert [call.args[1] for call in lock.call_args_list] == (
-        ["wanted"] if strict else ["wanted", "foreign"]
-    )
+    # An explicitly requested device is judged on its own in both modes.
+    assert result.metadata["active_device"]["serial"] == "wanted"
+    assert result.summary == "Device Locked"
+    assert [call.args[1] for call in lock.call_args_list] == ["wanted"]
 
 
 @pytest.mark.parametrize("kind", ["connect", "connect_ex", "create_connection", "urlopen"])
@@ -1120,3 +1119,103 @@ def test_common_daemon_fixture_restores_missing_and_present_keys(
     assert os.environ.get(key) == before
     if initially_absent:
         assert key not in os.environ
+
+
+@pytest.mark.asyncio
+async def test_stop_before_enqueue_cancels_the_late_submission(monkeypatch):
+    """Ctrl+C while /api/run still probes: the stop finds no task, the enqueue must not win."""
+    from apps.admin_console.core.state import state
+
+    monkeypatch.setattr(state, "queue_items", [])
+    monkeypatch.setattr(TaskQueueService, "_cancelled_sessions", {})
+    with (
+        patch.object(TaskQueueService, "ensure_worker_running"),
+        patch.object(TaskQueueService, "_find_duplicate_submission", return_value=None),
+        patch.object(TaskQueueService, "_broadcast_startup_progress"),
+        patch.object(TaskQueueService, "_stop_targeted_task", return_value=False),
+        patch.object(device_pool, "validate_explicit_serial_async", return_value=None),
+        patch("artemis.runtime.device_lock.DeviceExecutionLock.reserve", return_value="ticket"),
+    ):
+        assert TaskQueueService.stop_tasks(session_id="sid-1") is False
+
+        late = await TaskQueueService.enqueue_tasks(
+            ["Goal"], device_serial="wanted", session_id="sid-1"
+        )
+        other = await TaskQueueService.enqueue_tasks(
+            ["Goal"], device_serial="wanted", session_id="sid-2"
+        )
+        legacy = await TaskQueueService.enqueue_tasks(["Goal"], device_serial="wanted")
+
+    assert late["status"] == "cancelled" and late["tasks"] == []
+    assert other["tasks"] and legacy["tasks"]
+    assert [t["session_id"] for t in state.queue_items][0] == other["tasks"][0]["session_id"]
+    assert len(state.queue_items) == 2
+
+
+@pytest.mark.parametrize("during", ["validation", "selection"])
+@pytest.mark.asyncio
+async def test_stop_arriving_during_an_await_inside_enqueue_still_cancels(monkeypatch, during):
+    """The cancel check must sit after the last await, in the section that appends."""
+    from apps.admin_console.core.state import state
+
+    monkeypatch.setattr(state, "queue_items", [])
+    monkeypatch.setattr(TaskQueueService, "_cancelled_sessions", {})
+
+    async def stop_meanwhile(*args, **kwargs):
+        TaskQueueService.stop_tasks(session_id="sid-1")
+        return None if during == "validation" else "picked"
+
+    with (
+        patch.object(TaskQueueService, "ensure_worker_running"),
+        patch.object(TaskQueueService, "_find_duplicate_submission", return_value=None),
+        patch.object(TaskQueueService, "_broadcast_startup_progress"),
+        patch.object(TaskQueueService, "_stop_targeted_task", return_value=False),
+        patch.object(
+            device_pool,
+            "validate_explicit_serial_async",
+            side_effect=stop_meanwhile if during == "validation" else None,
+            return_value=None,
+        ),
+        patch.object(
+            device_pool,
+            "select_device_async",
+            side_effect=stop_meanwhile if during == "selection" else None,
+            return_value="picked",
+        ),
+        patch("artemis.runtime.device_lock.DeviceExecutionLock.reserve", return_value="ticket"),
+    ):
+        result = await TaskQueueService.enqueue_tasks(
+            ["Goal"],
+            device_serial="wanted" if during == "validation" else None,
+            session_id="sid-1",
+        )
+
+    assert result["status"] == "cancelled"
+    assert state.queue_items == []
+
+
+def test_cancelled_session_is_remembered_exactly_as_sent(monkeypatch):
+    monkeypatch.setattr(TaskQueueService, "_cancelled_sessions", {})
+    monkeypatch.setattr(TaskQueueService, "_stop_targeted_task", lambda *a: False)
+    TaskQueueService.stop_tasks(session_id="test-id")
+    assert TaskQueueService._was_cancelled_before_enqueue("test-id") is True
+    assert TaskQueueService._was_cancelled_before_enqueue("test-id ") is False
+
+
+def test_cancelled_session_memory_is_bounded(monkeypatch):
+    monkeypatch.setattr(TaskQueueService, "_cancelled_sessions", {})
+    monkeypatch.setattr(TaskQueueService, "_CANCELLED_SESSION_MAX", 3)
+    for n in range(5):
+        TaskQueueService._remember_cancelled_session(f"s{n}")
+    assert list(TaskQueueService._cancelled_sessions) == ["s2", "s3", "s4"]
+    # Age is measured in seconds on the monotonic clock: just inside and just past the TTL.
+    stamp = TaskQueueService._cancelled_sessions["s4"]
+    ttl = TaskQueueService._CANCELLED_SESSION_TTL_SECONDS
+    clock = {"now": stamp + ttl - 1}
+    monkeypatch.setattr(
+        "apps.admin_console.services.task_queue_service.time.monotonic", lambda: clock["now"]
+    )
+    assert TaskQueueService._was_cancelled_before_enqueue("s4") is True
+    clock["now"] = stamp + ttl + 1
+    assert TaskQueueService._was_cancelled_before_enqueue("s4") is False
+    assert TaskQueueService._cancelled_sessions == {}

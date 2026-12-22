@@ -228,6 +228,25 @@ def _cmdline_selects_port_with_env(cmdline: list[str], port: int, environ: dict[
     return selected == get_daemon_port(port)
 
 
+def _process_selects_port(
+    cmdline: list[str], port: int, read_environ: Callable[[], dict[str, str]]
+) -> bool:
+    """Port of a running process: explicit argv port, else its own environment.
+
+    Without an explicit port an unreadable environment means the process cannot
+    be attributed safely, so it does not count.
+    """
+    environ: dict[str, str] = {}
+    if _explicit_port_from_cmdline(cmdline) is None:
+        try:
+            environ = read_environ() or {}
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            # psutil.Error, OSError, or a platform without environ support.
+            logger.debug(f"Could not read process environment: {exc}", exc_info=True)
+            return False
+    return _cmdline_selects_port_with_env(cmdline, port, environ)
+
+
 def _is_artemis_server_cmdline(cmdline: list[str]) -> bool:
     """Recognize daemon entry points from exact argv structure.
 
@@ -320,10 +339,15 @@ def find_server_pids(port: int | None = None) -> list[int]:
             )
             if res.returncode == 0:
                 for line in res.stdout.splitlines():
-                    if f":{port}" in line and "LISTENING" in line.upper():
-                        parts = line.strip().split()
-                        if parts and parts[-1].isdigit():
-                            discovered.add(int(parts[-1]))
+                    parts = line.strip().split()
+                    # parts[1] is the local address: compare the port exactly, not by substring.
+                    if (
+                        len(parts) >= 5
+                        and "LISTENING" in line.upper()
+                        and parts[1].rsplit(":", 1)[-1] == str(port)
+                        and parts[-1].isdigit()
+                    ):
+                        discovered.add(int(parts[-1]))
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
 
@@ -350,17 +374,7 @@ def find_server_pids(port: int | None = None) -> list[int]:
                     cmdline_parts = proc.info.get("cmdline") or []
                     if not _is_artemis_server_cmdline(cmdline_parts):
                         continue
-                    explicit_port = _explicit_port_from_cmdline(cmdline_parts)
-                    if explicit_port is None:
-                        try:
-                            process_env = proc.environ() or {}
-                        except (psutil.Error, OSError, AttributeError):
-                            # Without an explicit port, unreadable environment
-                            # means the process cannot be attributed safely.
-                            continue
-                    else:
-                        process_env = {}
-                    if _cmdline_selects_port_with_env(cmdline_parts, port, process_env):
+                    if _process_selects_port(cmdline_parts, port, proc.environ):
                         if proc.info.get("pid"):
                             discovered.add(proc.info["pid"])
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -370,6 +384,54 @@ def find_server_pids(port: int | None = None) -> list[int]:
             logger.debug(f"psutil process table scan skipped: {exc}", exc_info=True)
 
     return sorted(discovered)
+
+
+def _pid_cmdline(pid: int) -> list[str]:
+    try:
+        import psutil
+
+        return psutil.Process(pid).cmdline()
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        # psutil is optional; a vanished or protected process is simply not recognized.
+        logger.debug(f"Could not read cmdline of pid {pid}: {exc}", exc_info=True)
+        return []
+
+
+def _process_predates_record(pid: int, recorded_at: object) -> bool:
+    """False when the process was born after the metadata was written, or when unknown."""
+    if not isinstance(recorded_at, (int, float)) or isinstance(recorded_at, bool):
+        return False
+    try:
+        import psutil
+
+        created_at = psutil.Process(pid).create_time()
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.debug(f"Could not read start time of pid {pid}: {exc}", exc_info=True)
+        return False
+    # The record is written during or right after startup; a few seconds of slack.
+    return created_at <= recorded_at + 5.0
+
+
+def _is_artemis_pid(pid: int, port: int) -> bool:
+    """A port listener is ours only if our metadata or our entry-point argv says so."""
+    info = read_server_info(port)
+    if info and info.get("port") == port and info.get("pid") == pid:
+        # A crashed daemon leaves its file behind and the OS may hand the PID to
+        # another program: trust the record only if that process is older than it.
+        if _process_predates_record(pid, info.get("started_at")):
+            return True
+        # A clock jump can make our own daemon look younger than its record:
+        # fall back to its argv, which must also select this port.
+    cmdline = _pid_cmdline(pid)
+    if not _is_artemis_server_cmdline(cmdline):
+        return False
+
+    def read_environ() -> dict[str, str]:
+        import psutil
+
+        return psutil.Process(pid).environ()
+
+    return _process_selects_port(cmdline, port, read_environ)
 
 
 def get_server_status(port: int | None = None) -> dict[str, Any]:
@@ -427,6 +489,21 @@ def stop_server(
 
     stopped_pids: list[int] = []
     current_pid = os.getpid()
+    # Whatever listens on the port, only Artemis processes may be terminated.
+    foreign_pids = [p for p in pids if p != current_pid and not _is_artemis_pid(p, port)]
+    pids = [p for p in pids if p not in foreign_pids]
+    if foreign_pids and not pids and not is_port_in_use(port):
+        # Stale metadata named a PID now owned by another program; nothing of ours runs.
+        clear_server_info(port=port)
+        DeviceExecutionLock.cleanup_stale_locks()
+        return True, f"No active server detected on port {port}.", []
+    if foreign_pids and not pids:
+        return (
+            False,
+            f"Port {port} is held by a process that is not an Artemis server "
+            f"(PID: {', '.join(map(str, foreign_pids))}); it was left running.",
+            [],
+        )
 
     # A normal stop is an application lifecycle request, not an OS signal.
     # This matters on Windows where taskkill /F and os.kill(..., SIGTERM) both
@@ -464,11 +541,14 @@ def stop_server(
             # Don't terminate self during stop_server call
             continue
         try:
-            ProcessSupervisor.terminate_tree(
+            terminated = ProcessSupervisor.terminate_tree(
                 pid,
                 timeout_seconds=0.5 if force or graceful_requested else timeout,
             )
-            stopped_pids.append(pid)
+            if terminated is False:
+                logger.warning(f"Process {pid} did not terminate")
+            else:
+                stopped_pids.append(pid)
         except Exception as e:
             logger.warning(f"Failed to terminate process {pid}: {e}")
 
@@ -483,9 +563,13 @@ def stop_server(
     if is_port_in_use(port) and not force:
         remaining_pids = find_server_pids(port)
         for pid in remaining_pids:
-            if pid != current_pid:
+            if pid != current_pid and pid not in foreign_pids and _is_artemis_pid(pid, port):
                 try:
-                    ProcessSupervisor.terminate_tree(pid, timeout_seconds=0.5)
+                    if (
+                        ProcessSupervisor.terminate_tree(pid, timeout_seconds=0.5) is not False
+                        and pid not in stopped_pids
+                    ):
+                        stopped_pids.append(pid)
                 except Exception as exc:  # pylint: disable=broad-exception-caught
                     # Force-kill is best effort; the port check below reports the outcome.
                     logger.debug(f"Force kill of pid {pid} failed: {exc}", exc_info=True)

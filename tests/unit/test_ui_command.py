@@ -181,3 +181,58 @@ def test_run_build_step_strips_ansi_and_succeeds(tmp_path):
     output = console.file.getvalue()
     assert "done" in output
     assert "\x1b[32m" not in output
+
+
+@pytest.mark.parametrize("entry", ["restart_flag", "interactive_choice"])
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("pids", [[], [7]])
+def test_ui_restart_does_not_start_next_to_a_listener_it_could_not_stop(
+    monkeypatch, capsys, tmp_path, entry, stopped, pids
+):
+    """Both restart paths exit 1 when stop_server fails, and start the server when it succeeds.
+
+    The verdict is the success flag alone, whatever PIDs were stopped.
+    """
+    import typer
+
+    from apps.admin_console import server as admin_server
+    from artemis.config import paths
+    from artemis.runtime import server_lifecycle
+
+    started = []
+    stop_calls = []
+    failure = "Port 8888 is held by a process that is not an Artemis server (PID: 42)"
+
+    def stop_server(**kwargs):
+        stop_calls.append(kwargs["port"])
+        return (True, "stopped", pids) if stopped else (False, failure, pids)
+
+    monkeypatch.setattr(server_lifecycle, "stop_server", stop_server)
+    monkeypatch.setattr(server_lifecycle, "is_port_in_use", lambda _port: True)
+    monkeypatch.setattr(server_lifecycle, "find_server_pids", lambda _port: [42])
+    monkeypatch.setattr(ui, "load_session_reconciler", lambda: None)
+    built = []
+    monkeypatch.setattr(ui, "ensure_showcase_built", lambda _console: built.append(True))
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setattr(ui, "warn_if_console_script_shim", lambda _console: None)
+    monkeypatch.setattr(paths, "get_env_file", lambda: tmp_path / ".env")
+    monkeypatch.setattr(admin_server, "run_ui_server", lambda **kwargs: started.append(kwargs))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "2")
+
+    def launch():
+        ui.ui_command(port=8888, open_browser=False, restart=entry == "restart_flag")
+
+    if stopped:
+        launch()
+        assert [call["port"] for call in started] == [8888]
+        assert stop_calls == [8888]
+        assert built == [True]
+    else:
+        with pytest.raises(typer.Exit) as exited:
+            launch()
+        assert exited.value.exit_code == 1
+        assert started == []
+        assert stop_calls == [8888]
+        assert built == []  # nothing is prepared for a server that will not start
+        assert failure in capsys.readouterr().out

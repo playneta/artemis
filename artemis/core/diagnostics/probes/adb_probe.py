@@ -45,6 +45,22 @@ from third_party.mobile_use.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+# Per-call adb limit of the submission probe. A remote adb server behind a
+# tunnel needs more than the local 1 s; the worst case is three sequential
+# calls (device list, first and confirming lock sample).
+SUBMISSION_ADB_TIMEOUT_SECONDS = 1.0
+SUBMISSION_ADB_TIMEOUT_REQUIRE_SERIAL_SECONDS = 4.0
+SUBMISSION_ADB_CALLS_MAX = 3
+
+
+def submission_adb_timeout() -> float:
+    return (
+        SUBMISSION_ADB_TIMEOUT_REQUIRE_SERIAL_SECONDS
+        if require_serial_enabled()
+        else SUBMISSION_ADB_TIMEOUT_SECONDS
+    )
+
+
 class AdbDeviceProbe(BaseProbe):
     """Deep inspection probe for Android Debug Bridge, connected mobile devices, and local AVD emulators."""
 
@@ -208,7 +224,10 @@ class AdbDeviceProbe(BaseProbe):
     ) -> bool | None:
         """Query Keyguard state without changing or waking the target device."""
 
+        signal_missing = False
+
         async def run_dumpsys(*service_args: str) -> str:
+            nonlocal signal_missing
             proc = await asyncio.create_subprocess_exec(
                 adb_path,
                 "-s",
@@ -222,10 +241,19 @@ class AdbDeviceProbe(BaseProbe):
             try:
                 stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
             except TimeoutError:
+                signal_missing = True
                 proc.kill()
                 await proc.communicate()
                 return ""
+            except asyncio.CancelledError:
+                # The caller gave up (e.g. server shutdown): do not leave adb running.
+                try:
+                    proc.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+                raise
             if proc.returncode != 0:
+                signal_missing = True
                 return ""
             return stdout.decode(errors="replace")
 
@@ -234,7 +262,10 @@ class AdbDeviceProbe(BaseProbe):
                 run_dumpsys("window", "policy"),
                 run_dumpsys("trust"),
             )
-            return self._parse_device_lock_state(policy_output, trust_output)
+            state = self._parse_device_lock_state(policy_output, trust_output)
+            # A missing signal (timeout or failed dumpsys) may be the one that says "locked": only a
+            # positive result from the other signal is still conclusive.
+            return state if state is True or not signal_missing else None
         except Exception as exc:
             logger.debug(f"Failed to query lock state for {serial}: {exc}")
             return None
@@ -317,13 +348,15 @@ class AdbDeviceProbe(BaseProbe):
     async def _get_device_states(
         self,
         adb_path: str,
-        timeout_seconds: float = 1.0,
+        timeout_seconds: float | None = None,
     ) -> list[tuple[str, str]] | None:
         """Return only ADB serial/state pairs for the submission fast path.
 
         ``None`` means the command could not be completed within the bounded
         submission window. An empty list means ADB responded with no devices.
         """
+        if timeout_seconds is None:
+            timeout_seconds = submission_adb_timeout()
         proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -344,6 +377,13 @@ class AdbDeviceProbe(BaseProbe):
                 if len(parts) >= 2:
                     states.append((parts[0], parts[1]))
             return states
+        except asyncio.CancelledError:
+            if proc is not None:
+                try:
+                    proc.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+            raise
         except TimeoutError:
             if proc is not None:
                 # The process may have exited between the timeout and the
@@ -419,6 +459,20 @@ class AdbDeviceProbe(BaseProbe):
                 },
             )
 
+        if target_serial and target_serial not in ready_serials:
+            # The requested device vanished since the pool was read: another
+            # device's screen state must not stand in for it.
+            return ProbeResult(
+                id=self.probe_id,
+                category=self.category,
+                title="Device / Emulator Connected",
+                status=ProbeStatus.WARN,
+                is_blocker=self.is_blocker,
+                summary="Lock State Unknown",
+                description=f"Device {target_serial!r} is not ready; its lock state was not verified.",
+                metadata={"installed": True, "submission_probe": True},
+            )
+
         preferred = (
             target_serial
             if target_serial and target_serial in ready_serials
@@ -431,18 +485,25 @@ class AdbDeviceProbe(BaseProbe):
         is_locked = await self._get_confirmed_device_lock_state(
             adb_path,
             serial,
-            timeout_seconds=1.0,
+            timeout_seconds=submission_adb_timeout(),
         )
 
         # If preferred device is locked or unknown, check remaining ready devices for an unlocked one
-        if not require_serial_enabled() and is_locked is not False and len(ready_serials) > 1:
+        # An explicitly requested device is judged on its own: the task is bound
+        # to it, so another unlocked device must not vouch for it.
+        if (
+            not require_serial_enabled()
+            and not (target_serial and target_serial in ready_serials)
+            and is_locked is not False
+            and len(ready_serials) > 1
+        ):
             for candidate in ready_serials:
                 if candidate == preferred:
                     continue
                 candidate_locked = await self._get_confirmed_device_lock_state(
                     adb_path,
                     candidate,
-                    timeout_seconds=1.0,
+                    timeout_seconds=submission_adb_timeout(),
                 )
                 if candidate_locked is False:
                     logger.info(

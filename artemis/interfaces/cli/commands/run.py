@@ -15,8 +15,9 @@
 """Task execution command (artemis run)."""
 
 import asyncio
+from collections.abc import Callable
 import os
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 from langchain_core.callbacks.base import Callbacks
 from artemis.runtime.serial_policy import (
@@ -171,6 +172,25 @@ async def execute_task(
         profile=profile,
         app_path=app_path,
     )
+
+
+def _exit_cancelled(
+    console: Console, *messages: str, stop: Callable[[], object] | None = None
+) -> NoReturn:
+    """Exit 130 for a cancelled daemon task, stopping it on the daemon first when given.
+
+    The stop goes out before any console output and the exit sits in ``finally``: a
+    failing write (an ``OSError``, or Rich's ``SystemExit(1)`` on a broken stdout pipe)
+    or a failing stop can neither skip the stop, change the exit code, nor reach the
+    caller's local-execution fallback.
+    """
+    try:
+        if stop is not None:
+            stop()
+        for message in messages:
+            console.print(message)
+    finally:
+        raise SystemExit(130) from None
 
 
 def run_command(
@@ -343,22 +363,35 @@ def run_command(
             console.print("[dim]Connecting to Artemis Daemon scheduler...[/dim]")
             is_running, base_url = ensure_daemon_running(timeout=8.0, wait_ready=True)
             if is_running and base_url:
-                target_sid = session_id or str(uuid.uuid4())
+                target_sid = (session_id or "").strip() or str(uuid.uuid4())
                 console.print(
                     f"[bold green]✓[/bold green] Artemis Daemon active at [cyan]{base_url}[/cyan]"
                 )
-                resp = submit_task_to_daemon(
-                    goal=goal,
-                    profile=profile or "pro",
-                    device_serial=device_serial,
-                    expected_output=output_description,
-                    enable_outputter=enable_outputter,
-                    locked_app_package=locked_app_package,
-                    app_path=app_path,
-                    session_id=target_sid,
-                    ingress="cli",
-                    base_url=base_url,
-                )
+                try:
+                    resp = submit_task_to_daemon(
+                        goal=goal,
+                        profile=profile or "pro",
+                        device_serial=device_serial,
+                        expected_output=output_description,
+                        enable_outputter=enable_outputter,
+                        locked_app_package=locked_app_package,
+                        app_path=app_path,
+                        session_id=target_sid,
+                        ingress="cli",
+                        base_url=base_url,
+                    )
+                except KeyboardInterrupt:
+                    # The daemon may still enqueue the task after we stop waiting.
+                    _exit_cancelled(
+                        console,
+                        "\n[yellow]Interrupted; asked the Daemon to stop the task.[/yellow]",
+                        stop=lambda: stop_task_on_daemon(target_sid, base_url=base_url),
+                    )
+                if resp and resp.get("status") == "cancelled":
+                    # A stop reached the daemon before the task was queued: it is not "daemon unavailable".
+                    _exit_cancelled(
+                        console, "[yellow]Task was cancelled before it started.[/yellow]"
+                    )
                 if (
                     resp
                     and resp.get("status") == "rejected"
@@ -403,10 +436,11 @@ def run_command(
                             console.print(f"\n[bold red]✖ Task {final_st}[/bold red]: {err}")
                             raise SystemExit(1)
                     except KeyboardInterrupt:
-                        console.print("\n[yellow]Stopping task on Daemon...[/yellow]")
-                        stop_task_on_daemon(target_sid, base_url=base_url)
-                        console.print("[yellow]Task cancelled.[/yellow]")
-                        raise SystemExit(130)
+                        _exit_cancelled(
+                            console,
+                            "\n[yellow]Task cancelled.[/yellow]",
+                            stop=lambda: stop_task_on_daemon(target_sid, base_url=base_url),
+                        )
                 else:
                     console.print(
                         "[yellow]Warning: Could not enqueue task to Daemon. Falling back to local execution...[/yellow]"

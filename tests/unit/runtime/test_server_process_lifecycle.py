@@ -261,6 +261,7 @@ def test_request_graceful_shutdown_uses_metadata_token(monkeypatch):
 
 
 def test_stop_server_prefers_graceful_shutdown(monkeypatch):
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._is_artemis_pid", lambda pid, port: True)
     monkeypatch.setattr("artemis.runtime.server_lifecycle.find_server_pids", lambda port: [12345])
     monkeypatch.setattr(
         "artemis.runtime.server_lifecycle.request_graceful_shutdown", lambda port, timeout: True
@@ -288,6 +289,7 @@ def test_stop_server_terminates_tree(monkeypatch):
     """Verify stop_server calls ProcessSupervisor.terminate_tree and returns stopped pids."""
     terminated_pids = []
 
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._is_artemis_pid", lambda pid, port: True)
     monkeypatch.setattr("artemis.runtime.server_lifecycle.find_server_pids", lambda port: [12345])
     port_in_use = [True, False]
 
@@ -302,7 +304,7 @@ def test_stop_server_terminates_tree(monkeypatch):
     )
     monkeypatch.setattr(
         "artemis.runtime.supervisor.ProcessSupervisor.terminate_tree",
-        lambda pid, timeout_seconds=4.0: terminated_pids.append(pid),
+        lambda pid, timeout_seconds=4.0: terminated_pids.append(pid) or True,
     )
     monkeypatch.setattr(
         "artemis.runtime.device_lock.DeviceExecutionLock.cleanup_stale_locks",
@@ -421,3 +423,312 @@ async def test_api_shutdown_does_not_signal_stale_reload_parent(monkeypatch):
         await asyncio.sleep(0.1)
 
     kill.assert_called_once_with(8765, signal.SIGINT)
+
+
+def _stop_setup(monkeypatch, pids, still_in_use):
+    terminated = []
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.find_server_pids", lambda port: pids)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.is_port_in_use", lambda port, **kw: still_in_use
+    )
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.request_graceful_shutdown", lambda port, timeout: False
+    )
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.ProcessSupervisor.terminate_tree",
+        lambda pid, timeout_seconds=4.0: terminated.append(pid) or True,
+    )
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.DeviceExecutionLock.cleanup_stale_locks", lambda: 0
+    )
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._reconcile_orphaned_sessions", lambda: 0)
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.time.sleep", lambda s: None)
+    return terminated
+
+
+def test_stop_server_does_not_kill_a_foreign_listener(monkeypatch):
+    terminated = _stop_setup(monkeypatch, [4242], still_in_use=True)
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.read_server_info", lambda port: None)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle._pid_cmdline", lambda pid: ["/usr/bin/some-other-app"]
+    )
+
+    success, msg, stopped = stop_server(8001, timeout=0.2)
+
+    assert terminated == []
+    assert stopped == []
+    assert success is False
+    assert "not an Artemis server" in msg
+
+
+def test_stop_server_kills_the_pid_recorded_in_its_metadata(monkeypatch):
+    terminated = _stop_setup(monkeypatch, [4242], still_in_use=False)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.read_server_info",
+        lambda port: {"pid": 4242, "port": port, "started_at": 1000.0},
+    )
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._pid_cmdline", lambda pid: [])
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle._process_predates_record", lambda pid, at: True
+    )
+
+    success, _, stopped = stop_server(8001, timeout=0.2)
+
+    assert success is True
+    assert terminated == [4242] == stopped
+
+
+def test_cli_stop_fails_when_the_port_stays_busy(monkeypatch):
+    import typer
+
+    from artemis.interfaces.cli.commands import server_lifecycle as sl_cmd
+
+    monkeypatch.setattr(sl_cmd, "find_server_pids", lambda port: [7])
+    monkeypatch.setattr(sl_cmd, "load_session_reconciler", lambda: None)
+    monkeypatch.setattr(
+        sl_cmd, "stop_server", lambda **kw: (False, "Port 8001 remains occupied", [7])
+    )
+
+    with pytest.raises(typer.Exit) as failed:
+        sl_cmd.stop_command(port=8001, force=False)
+
+    assert failed.value.exit_code == 1
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_cli_status_hints_keep_the_selected_port(monkeypatch, running):
+    import io
+
+    from rich.console import Console
+
+    from artemis.interfaces.cli.commands import server_lifecycle as sl_cmd
+
+    out = io.StringIO()
+    monkeypatch.setattr(sl_cmd, "console", Console(file=out, width=200))
+    monkeypatch.setattr(
+        sl_cmd,
+        "get_server_status",
+        lambda port: {
+            "running": running,
+            "port": port,
+            "pids": [7],
+            "active_pid": 7,
+            "uptime_seconds": 1.0,
+            "url": f"http://localhost:{port}",
+            "admin_url": f"http://localhost:{port}/admin",
+            "metadata": {},
+        },
+    )
+
+    sl_cmd.status_command(port=8001)
+
+    text = " ".join(out.getvalue().split()) + " "
+    commands = ["artemis restart", "artemis stop"] if running else ["artemis ui", "./start.sh"]
+    for command in commands:
+        assert f"{command} --port 8001 " in text or f"{command} --port 8001[" in text
+
+
+def test_stop_server_ignores_a_recycled_pid_from_stale_metadata(monkeypatch):
+    """A crashed daemon's file names a PID the OS gave to another program."""
+    import psutil
+
+    terminated = _stop_setup(monkeypatch, [4242], still_in_use=False)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.read_server_info",
+        lambda port: {"pid": 4242, "port": port, "started_at": 1000.0},
+    )
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._pid_cmdline", lambda pid: ["vim"])
+    monkeypatch.setattr(psutil, "Process", lambda pid: MagicMock(create_time=lambda: 5000.0))
+
+    stop_server(8001, timeout=0.2)
+
+    assert terminated == []
+
+
+def test_process_predates_record_boundaries(monkeypatch):
+    import psutil
+
+    from artemis.runtime.server_lifecycle import _process_predates_record
+
+    monkeypatch.setattr(psutil, "Process", lambda pid: MagicMock(create_time=lambda: 1000.0))
+    assert _process_predates_record(1, 1000.0) is True
+    assert _process_predates_record(1, 996.0) is True  # within the slack
+    assert _process_predates_record(1, 990.0) is False  # born after the record
+    assert _process_predates_record(1, None) is False
+    assert _process_predates_record(1, True) is False
+
+    def gone(pid):
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(psutil, "Process", gone)
+    assert _process_predates_record(1, 1000.0) is False
+
+
+def test_stop_server_second_discovery_cannot_pull_in_a_foreign_process(monkeypatch):
+    """A foreign service took the port after the first discovery: it must survive."""
+    terminated = _stop_setup(monkeypatch, [], still_in_use=True)
+    calls = iter([[4242], [9999]])
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.find_server_pids", lambda port: next(calls, [9999])
+    )
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle._is_artemis_pid", lambda pid, port: pid == 4242
+    )
+
+    success, _, _ = stop_server(8001, timeout=0.2)
+
+    assert 9999 not in terminated
+    assert success is False
+
+
+def test_stop_server_does_not_report_a_process_that_would_not_die(monkeypatch):
+    _stop_setup(monkeypatch, [4242], still_in_use=True)
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._is_artemis_pid", lambda pid, port: True)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.ProcessSupervisor.terminate_tree",
+        lambda pid, timeout_seconds=4.0: False,
+    )
+
+    success, _, stopped = stop_server(8001, timeout=0.2)
+
+    assert stopped == []
+    assert success is False
+
+
+def test_windows_netstat_matches_the_port_exactly(monkeypatch):
+    from artemis.runtime import server_lifecycle as sl
+
+    out = (
+        "  TCP    0.0.0.0:18810    0.0.0.0:0    LISTENING    111\n"
+        "  TCP    0.0.0.0:1881     0.0.0.0:0    LISTENING    222\n"
+    )
+    monkeypatch.setattr(sl.sys, "platform", "win32")
+    monkeypatch.setattr(sl, "read_server_info", lambda port: None)
+    monkeypatch.setattr(sl.shutil, "which", lambda name: None)
+    monkeypatch.setattr(
+        sl.subprocess,
+        "run",
+        lambda *a, **k: MagicMock(returncode=0, stdout=out),
+    )
+    monkeypatch.setattr(sl, "is_port_in_use", lambda port, **kw: False)
+
+    assert sl.find_server_pids(1881) == [222]
+
+
+def test_cli_restart_stops_when_the_old_server_cannot_be_stopped(monkeypatch):
+    import typer
+
+    from artemis.interfaces.cli.commands import server_lifecycle as sl_cmd
+
+    spawned = []
+    monkeypatch.setattr(sl_cmd, "find_server_pids", lambda port: [])
+    monkeypatch.setattr(sl_cmd, "load_session_reconciler", lambda: None)
+    monkeypatch.setattr(sl_cmd, "stop_server", lambda **kw: (False, "Port busy", []))
+    monkeypatch.setattr(sl_cmd, "spawn_daemon", lambda **kw: spawned.append(kw))
+    monkeypatch.setattr(sl_cmd, "ensure_showcase_built", lambda console: None)
+
+    with pytest.raises(typer.Exit) as failed:
+        sl_cmd.restart_command(host="127.0.0.1", port=8001, daemon=True, force=False)
+
+    assert failed.value.exit_code == 1
+    assert spawned == []
+
+
+def test_stop_server_with_a_recycled_pid_and_a_free_port_reports_nothing_running(monkeypatch):
+    """Stale metadata, PID now owned by an unrelated program, nobody listens: not a failure."""
+    import psutil
+
+    terminated = _stop_setup(monkeypatch, [4242], still_in_use=False)
+    cleared = []
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.read_server_info",
+        lambda port: {"pid": 4242, "port": port, "started_at": 1000.0},
+    )
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._pid_cmdline", lambda pid: ["vim"])
+    monkeypatch.setattr(psutil, "Process", lambda pid: MagicMock(create_time=lambda: 5000.0))
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.clear_server_info", lambda port=None: cleared.append(port)
+    )
+
+    success, _, stopped = stop_server(8001, timeout=0.2)
+
+    assert success is True and stopped == [] and terminated == []
+    assert cleared == [8001]
+
+
+@pytest.mark.parametrize(
+    ("cmdline", "trusted"),
+    [
+        (["/venv/bin/python", "-m", "apps.admin_console.server", "--port", "8001"], True),
+        (["/venv/bin/python", "-m", "apps.admin_console.server", "--port", "9999"], False),
+        (["vim", "notes.txt"], False),
+        ([], False),
+    ],
+)
+def test_clock_jump_does_not_disown_the_real_daemon(monkeypatch, cmdline, trusted):
+    import psutil
+
+    from artemis.runtime.server_lifecycle import _is_artemis_pid
+
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.read_server_info",
+        lambda port: {"pid": 4242, "port": port, "started_at": 1000.0},
+    )
+    # The process looks 30 s younger than its record after a clock step.
+    monkeypatch.setattr(psutil, "Process", lambda pid: MagicMock(create_time=lambda: 1030.0))
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._pid_cmdline", lambda pid: cmdline)
+
+    assert _is_artemis_pid(4242, 8001) is trusted
+
+
+def test_stop_server_reports_a_pid_that_the_second_attempt_stopped(monkeypatch):
+    attempts = []
+
+    def flaky(pid, timeout_seconds=4.0):
+        attempts.append(pid)
+        return len(attempts) > 1  # the first attempt fails, the retry works
+
+    _stop_setup(monkeypatch, [4242], still_in_use=True)
+    ports = iter([True, True, False, False, False, False])
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.is_port_in_use", lambda port, **kw: next(ports, False)
+    )
+    monkeypatch.setattr("artemis.runtime.server_lifecycle._is_artemis_pid", lambda pid, port: True)
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.ProcessSupervisor.terminate_tree", flaky)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle.time.time", iter(range(0, 1000, 1)).__next__
+    )
+
+    success, _, stopped = stop_server(8001, timeout=0.2)
+
+    assert success is True
+    assert stopped == [4242]
+
+
+@pytest.mark.parametrize(
+    ("environ", "trusted"),
+    [
+        ({"ARTEMIS_DAEMON_PORT": "8001"}, True),
+        ({"ARTEMIS_DAEMON_PORT": "9999"}, False),
+        (None, False),  # environment unreadable
+    ],
+)
+def test_daemon_port_from_its_environment_is_honoured(monkeypatch, environ, trusted):
+    import psutil
+
+    from artemis.runtime.server_lifecycle import _is_artemis_pid
+
+    monkeypatch.setattr("artemis.runtime.server_lifecycle.read_server_info", lambda port: None)
+    monkeypatch.setattr(
+        "artemis.runtime.server_lifecycle._pid_cmdline",
+        lambda pid: ["/venv/bin/python", "-m", "apps.admin_console.server"],
+    )
+
+    def environ_reader():
+        if environ is None:
+            raise psutil.AccessDenied(4242)
+        return environ
+
+    monkeypatch.setattr(psutil, "Process", lambda pid: MagicMock(environ=environ_reader))
+
+    assert _is_artemis_pid(4242, 8001) is trusted

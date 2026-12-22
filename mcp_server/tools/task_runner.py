@@ -353,6 +353,15 @@ def mobile_run_task(
                     explorer_mode=explorer_mode,
                     base_url=base_url,
                 )
+                if resp and resp.get("status") == "cancelled":
+                    cancel_error = "Task was cancelled before it started."
+                    trace_store.update_trace_status(trace_id, "cancelled", error=cancel_error)
+                    return {
+                        "trace_id": trace_id,
+                        "status": "cancelled",
+                        "error": cancel_error,
+                        "message": cancel_error,
+                    }
                 if resp and resp.get("status") == "rejected":
                     rejection_error = resp.get("error") or "Task rejected by Artemis Daemon."
                     trace_store.update_trace_status(

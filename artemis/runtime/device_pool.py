@@ -79,6 +79,9 @@ class DevicePool:
     # Until one enumeration has succeeded, `adb devices` may need to spawn the
     # adb server itself, which routinely exceeds the hot-path budget.
     HOT_QUERY_TIMEOUT = 2.0
+    # With a required serial the submission probe allows a remote adb 4 s per
+    # call; a shorter enumeration limit would reject a device the probe accepts.
+    HOT_QUERY_TIMEOUT_REQUIRE_SERIAL = 4.0
     COLD_QUERY_TIMEOUT = 8.0
 
     def __init__(self, adb_path: str | None = None):
@@ -99,7 +102,11 @@ class DevicePool:
             return shutil.which("adb")
 
     def _current_query_timeout(self) -> float:
-        return self.HOT_QUERY_TIMEOUT if self._warmed else self.COLD_QUERY_TIMEOUT
+        if not self._warmed:
+            return self.COLD_QUERY_TIMEOUT
+        if require_serial_enabled():
+            return self.HOT_QUERY_TIMEOUT_REQUIRE_SERIAL
+        return self.HOT_QUERY_TIMEOUT
 
     def _query_adb_devices_sync(
         self, timeout: float | None = None
