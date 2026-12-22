@@ -180,8 +180,9 @@ def _exit_cancelled(
     """Exit 130 for a cancelled daemon task, stopping it on the daemon first when given.
 
     The stop goes out before any console output and the exit sits in ``finally``: a
-    failing write (e.g. a broken stdout pipe) or a failing stop can neither skip the
-    stop nor reach the caller's local-execution fallback.
+    failing write (an ``OSError``, or Rich's ``SystemExit(1)`` on a broken stdout pipe)
+    or a failing stop can neither skip the stop, change the exit code, nor reach the
+    caller's local-execution fallback.
     """
     try:
         if stop is not None:
@@ -383,7 +384,7 @@ def run_command(
                     # The daemon may still enqueue the task after we stop waiting.
                     _exit_cancelled(
                         console,
-                        "\n[yellow]Task cancelled; stop requested from Daemon.[/yellow]",
+                        "\n[yellow]Interrupted; asked the Daemon to stop the task.[/yellow]",
                         stop=lambda: stop_task_on_daemon(target_sid, base_url=base_url),
                     )
                 if resp and resp.get("status") == "cancelled":

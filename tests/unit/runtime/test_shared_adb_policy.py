@@ -2040,7 +2040,15 @@ def test_run_cli_exits_instead_of_running_locally_when_the_daemon_says_cancelled
 
 @pytest.mark.parametrize("path", ["submit_interrupt", "cancelled_response", "wait_interrupt"])
 @pytest.mark.parametrize(
-    "failure", ["print_oserror", "print_interrupt", "stop_oserror", "stop_interrupt"]
+    "failure",
+    [
+        "print_oserror",
+        "print_interrupt",
+        "print_exit",
+        "stop_oserror",
+        "stop_interrupt",
+        "stop_refused",
+    ],
 )
 def test_run_cli_cancellation_exits_130_whatever_the_console_or_stop_raises(
     monkeypatch, path, failure
@@ -2049,7 +2057,14 @@ def test_run_cli_cancellation_exits_130_whatever_the_console_or_stop_raises(
     module = importlib.import_module("artemis.interfaces.cli.commands.run")
     monkeypatch.setattr(module, "ensure_video_recording_available", lambda *_: None)
     monkeypatch.setattr(module, "display_local_device_status", lambda *a, **k: None)
-    error = BrokenPipeError(32, "Broken pipe") if "oserror" in failure else KeyboardInterrupt()
+    # Rich itself turns a broken stdout pipe into SystemExit(1) (Console.on_broken_pipe).
+    error = {
+        "print_oserror": BrokenPipeError(32, "Broken pipe"),
+        "print_interrupt": KeyboardInterrupt(),
+        "print_exit": SystemExit(1),
+        "stop_oserror": ConnectionRefusedError(61, "Connection refused"),
+        "stop_interrupt": KeyboardInterrupt(),
+    }.get(failure)
     events: list[str] = []
     cancelling = False
 
@@ -2061,9 +2076,10 @@ def test_run_cli_cancellation_exits_130_whatever_the_console_or_stop_raises(
 
     def stop(*_args, **_kwargs):
         events.append("stop")
-        if failure.startswith("stop"):
+        if error is not None and failure.startswith("stop"):
             raise error
-        return True
+        # stop_task_on_daemon reports an undelivered stop as False, without raising.
+        return failure != "stop_refused"
 
     def interrupt(*_args, **_kwargs):
         nonlocal cancelling
@@ -2098,7 +2114,8 @@ def test_run_cli_cancellation_exits_130_whatever_the_console_or_stop_raises(
         assert events == ["print"]
     else:
         stop_call.assert_called_once_with("sid-1", base_url="http://daemon")
-        assert events == (["stop"] if failure.startswith("stop") else ["stop", "print"])
+        raised_by_stop = error is not None and failure.startswith("stop")
+        assert events == (["stop"] if raised_by_stop else ["stop", "print"])
 
 
 def test_mcp_does_not_start_a_local_worker_for_a_cancelled_submission():

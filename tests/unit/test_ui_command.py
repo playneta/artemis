@@ -185,10 +185,14 @@ def test_run_build_step_strips_ansi_and_succeeds(tmp_path):
 
 @pytest.mark.parametrize("entry", ["restart_flag", "interactive_choice"])
 @pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("pids", [[], [7]])
 def test_ui_restart_does_not_start_next_to_a_listener_it_could_not_stop(
-    monkeypatch, tmp_path, entry, stopped
+    monkeypatch, tmp_path, entry, stopped, pids
 ):
-    """Both restart paths exit 1 when stop_server fails, and start the server when it succeeds."""
+    """Both restart paths exit 1 when stop_server fails, and start the server when it succeeds.
+
+    The verdict is the success flag alone, whatever PIDs were stopped.
+    """
     import typer
 
     from apps.admin_console import server as admin_server
@@ -196,12 +200,14 @@ def test_ui_restart_does_not_start_next_to_a_listener_it_could_not_stop(
     from artemis.runtime import server_lifecycle
 
     started = []
+    stop_calls = []
     failure = "Port 8888 is held by a process that is not an Artemis server (PID: 42)"
-    monkeypatch.setattr(
-        server_lifecycle,
-        "stop_server",
-        lambda **_: (True, "stopped", [7]) if stopped else (False, failure, []),
-    )
+
+    def stop_server(**kwargs):
+        stop_calls.append(kwargs["port"])
+        return (True, "stopped", pids) if stopped else (False, failure, pids)
+
+    monkeypatch.setattr(server_lifecycle, "stop_server", stop_server)
     monkeypatch.setattr(server_lifecycle, "is_port_in_use", lambda _port: True)
     monkeypatch.setattr(server_lifecycle, "find_server_pids", lambda _port: [42])
     monkeypatch.setattr(ui, "load_session_reconciler", lambda: None)
@@ -218,8 +224,10 @@ def test_ui_restart_does_not_start_next_to_a_listener_it_could_not_stop(
     if stopped:
         launch()
         assert [call["port"] for call in started] == [8888]
+        assert stop_calls == [8888]
     else:
         with pytest.raises(typer.Exit) as exited:
             launch()
         assert exited.value.exit_code == 1
         assert started == []
+        assert stop_calls == [8888]
